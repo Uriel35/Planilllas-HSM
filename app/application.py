@@ -1165,7 +1165,7 @@ class App(tk.Tk):
             elif name == samo.TEMPLATE:
                 title = samo.LABELS.get(key, label(key))
             elif name == 'Orden de internación':
-                title = internacion.EXTRA_LABELS.get(key, label(key.removeprefix('superior_')))
+                title = internacion.EXTRA_LABELS.get(key, label(key[len('superior_'):] if key.startswith('superior_') else key))
             if key in pairs and key.endswith(('_sexo_f', '_genero_f')):
                 title = 'Sexo'
             ttk.Label(self.form, text=title, wraplength=280).grid(row=row, column=0, sticky='w', padx=(0, 16), pady=6)

@@ -1,4 +1,6 @@
 """Cola persistente de copias PDF completas, independientes de los formularios."""
+from __future__ import annotations
+
 import base64
 import binascii
 from dataclasses import dataclass, field

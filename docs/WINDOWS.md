@@ -1,6 +1,26 @@
 # Planillas PDF para Windows
 
-Objetivo de esta distribución: **Windows 10/11 de 64 bits (x64)**. Windows 7/8 y Windows de 32 bits no están contemplados en esta compilación. El ejecutable incluye Python, Tkinter, PyMuPDF y las plantillas; los destinatarios no necesitan instalar Python ni PyCharm.
+Elegí el ZIP según el sistema del equipo de destino.
+
+| Sistema de 64 bits | Artefacto de GitHub Actions | Python incluido |
+| --- | --- | --- |
+| Windows 10 y 11 | `PlanillasPDF-Windows-x64` | 3.12 |
+| Windows 7 SP1 (experimental) | `PlanillasPDF-Windows7-x64` | 3.8.10 |
+
+Ambos incluyen Tkinter, PyMuPDF y las plantillas. No hace falta instalar Python ni PyCharm. Las pruebas automáticas se ejecutan en Windows Server 2022. La versión experimental requiere una prueba en el equipo de destino. [Windows 7](https://learn.microsoft.com/en-us/lifecycle/products/windows-7) y [Python 3.8](https://www.python.org/downloads/release/python-3810/) quedaron fuera de soporte. Para trabajar con datos de pacientes se recomienda un sistema con soporte de seguridad vigente.
+
+## Prueba en Windows 7 SP1 x64
+
+Extraé el ZIP de Windows 7 en una carpeta nueva, sin mezclar archivos de otras versiones. Comprobá que junto a `PlanillasPDF.exe` esté la carpeta `_internal` con `python38.dll`. Si el error menciona `python312.dll`, se está iniciando la versión para Windows 10 y 11. No descargues DLL sueltas.
+
+Para verificar el paquete con datos ficticios, abrí una consola de comandos en la carpeta extraída y ejecutá lo siguiente.
+
+```bat
+start "" /wait PlanillasPDF.exe --self-test "%TEMP%\PlanillasPDF-prueba.json"
+type "%TEMP%\PlanillasPDF-prueba.json"
+```
+
+El informe debe indicar `"ok": true`. Si falla antes de crear el informe, anotá el mensaje completo de Windows.
 
 ## Usar la aplicación recibida
 
@@ -28,14 +48,14 @@ Si el PDF está abierto y el visor impide reemplazarlo, cerrarlo y volver a guar
 
 ## Obtener el ZIP desde GitHub
 
-El repositorio incluye `.github/workflows/windows.yml`. Al subirlo a GitHub, el flujo **Aplicación Windows** ejecuta las pruebas en `windows-2022` con Python 3.12 x64, construye el paquete y prueba el ejecutable. No publica una Release automáticamente.
+El repositorio incluye `.github/workflows/windows.yml`. Al subirlo a GitHub, el flujo **Aplicación Windows** ejecuta las pruebas en `windows-2022` para cada versión de Python, construye cada paquete y prueba el ejecutable correspondiente. No publica una Release automáticamente.
 
 1. Abrir **Actions → Aplicación Windows**.
 2. Esperar a que la ejecución termine correctamente. También se puede iniciar con **Run workflow**.
-3. Descargar el artefacto **PlanillasPDF-Windows-x64** desde la sección **Artifacts** de esa ejecución.
+3. Descargar el artefacto correspondiente al sistema de destino desde la sección **Artifacts** de esa ejecución.
 4. Compartir el ZIP completo. Los artefactos se conservan durante 14 días; conservar una copia si se necesita distribuirla después.
 
-El flujo exige una pantalla Tk para las pruebas de teclado: no las omite silenciosamente en Windows. Además ejecuta `PlanillasPDF.exe --self-test informe.json` con datos sintéticos en una carpeta temporal y verifica las 12 variantes de formulario, guardado JSON, casillas y vista previa PDF.
+El flujo exige una pantalla Tk para las pruebas de teclado: no las omite silenciosamente en Windows. Además ejecuta `PlanillasPDF.exe --self-test informe.json` con datos sintéticos en una carpeta temporal y verifica todas las variantes de formulario, guardado JSON, casillas y vista previa PDF.
 
 ## Compilar manualmente en Windows
 

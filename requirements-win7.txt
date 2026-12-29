@@ -1,0 +1,4 @@
+# Compilación experimental de Windows 7 SP1 x64 con CPython 3.8.
+-r requirements.txt
+PyMuPDF==1.24.11
+PyInstaller==6.10.0

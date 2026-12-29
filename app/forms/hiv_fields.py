@@ -110,7 +110,7 @@ def samo_values(values, today=None):
         'paciente_genero_m': bool(values.get('paciente_genero_m')),
         'fecha_solicitud': hiv.get('fecha_solicitud', ''),
         'solicitudes': '\n'.join(study for key, study in SAMO_STUDIES.items() if values.get(key)),
-        **{key.removeprefix('samo_'): companion.get(key, '') for key in SAMO_INPUTS},
+        **{key.partition('_')[2]: companion.get(key, '') for key in SAMO_INPUTS},
     }
     birth = str(values.get('paciente_fecha_nacimiento', '')).strip()
     if birth:

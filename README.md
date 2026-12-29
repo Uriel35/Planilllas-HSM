@@ -2,7 +2,7 @@
 
 Ejecutar `main.py` desde PyCharm. Requiere Python 3.10 o posterior, Tkinter y las dependencias de `requirements.txt`.
 
-Para distribuirla como aplicación en **Windows 10/11 x64**, ver [la guía de Windows](docs/WINDOWS.md). El repositorio incluye la configuración de PyInstaller y un flujo de GitHub Actions para compilar y probar el ejecutable en Windows. Los usuarios del ejecutable no necesitan instalar Python.
+Para distribuirla como aplicación en **Windows 10/11 x64** o probar la compilación experimental para **Windows 7 SP1 x64**, ver [la guía de Windows](docs/WINDOWS.md). El repositorio incluye la configuración de PyInstaller y un flujo de GitHub Actions para compilar y probar el ejecutable en Windows. Los usuarios del ejecutable no necesitan instalar Python.
 
 1. Elegí tu perfil profesional o seleccioná **Registrar profesional**, completá tus datos y pulsá **Guardar e ingresar**. Después buscá una planilla por nombre (ignora tildes y mayúsculas).
 2. Seleccionala y completá sus campos. Usá la barra lateral del formulario para desplazarte.

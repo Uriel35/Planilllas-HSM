@@ -189,8 +189,9 @@ def study_key(text):
 
 
 SEROLOGY_NAMES = {
-    study_key(name.removeprefix('Serología ')): name.removeprefix('Serología ')
+    study_key(short): short
     for name in (*ETS, *PACKAGES['Serología control de HIV'])
+    for short in [name[len('Serología '):] if name.startswith('Serología ') else name]
 }
 
 
