@@ -47,7 +47,7 @@ class ProfessionalDialog(tk.Toplevel):
         ttk.Button(actions, text='Quitar firma', command=self.remove_signature).pack(side='left')
         buttons.grid(row=4 + len(PROFILE_FIELDS), column=0, columnspan=2, sticky='e', pady=(16, 0))
         ttk.Button(buttons, text='Cancelar', command=self.destroy).pack(side='left', padx=8)
-        ttk.Button(buttons, text='Guardar e ingresar', command=self.submit).pack(side='left')
+        ttk.Button(buttons, text='Guardar e ingresar', style='Primary.TButton', command=self.submit).pack(side='left')
         self.selector.bind('<<ComboboxSelected>>', self.select)
         self.selector.current(self.ids.index(selected) if selected in self.ids else (0 if self.ids else len(self.ids)))
         self.select()

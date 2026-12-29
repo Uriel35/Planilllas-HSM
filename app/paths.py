@@ -27,6 +27,8 @@ OUTPUT_DIR = USER_DIR / 'output'
 SESSION_FILE = DATA_DIR / 'datos_formularios.json'
 PROFILES_FILE = DATA_DIR / 'profesionales.json'
 OUTPUT_PDF = OUTPUT_DIR / 'planilla_llena.pdf'
+QUEUE_FILE = DATA_DIR / 'cola_pdfs.json'
+QUEUE_PDF = OUTPUT_DIR / 'cola_planillas.pdf'
 
 
 def ensure_runtime_directories():

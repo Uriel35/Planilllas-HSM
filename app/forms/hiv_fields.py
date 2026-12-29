@@ -1,4 +1,5 @@
-"""Campos de la solicitud VIH, medidos sobre una vista a escala 1,5."""
+"""Solicitud VIH a tamaño original y datos de su orden SAMO acompañante."""
+from datetime import date, datetime
 from app.forms.tarv_fields import PATIENT_INPUTS, patient_code
 
 TEMPLATE = 'HIV — carga viral y CD4/CD8'
@@ -6,12 +7,17 @@ SERVICE_EMAILS = {
     'finalidad_diagnostico': 'resultadoshivsanmartin@gmail.com',
     'finalidad_seguimiento': 'seguimientohivhsm@gmail.com',
 }
+SAMO_DEFAULTS = {'samo_consultorio_externo': 'Infectologia', 'samo_diagnostico': 'OMSB24'}
+SAMO_INPUTS = {
+    'samo_consultorio_externo': 'C.E.', 'samo_sala': 'Sala',
+    'samo_cama': 'Cama', 'samo_diagnostico': 'Diagnóstico',
+}
 
 
 def apply_defaults(values):
     result = dict(values)
     for key, value in {'region_sanitaria': 'XI',
-                       'establecimiento': 'Hospital San Martin de La Plata'}.items():
+                       'establecimiento': 'Hospital San Martin de La Plata', **SAMO_DEFAULTS}.items():
         if not str(result.get(key) or '').strip():
             result[key] = value
     result['servicio_correo'] = SERVICE_EMAILS.get(result.get('finalidad', ''), '')
@@ -49,6 +55,8 @@ field('observaciones', 'Observaciones', (66, 991, 808, 1032), multiline=True)
 field('fecha_solicitud', 'Fecha de solicitud', (192, 1081, 310, 1104))
 field('firma_solicitante', 'Firma del profesional solicitante', (553, 1044, 798, 1105), 'signature')
 
+SAMO_STUDIES = {'carga_viral': 'Carga viral plasmática de HIV-1', 'cd4_cd8': 'Recuento de CD4'}
+
 LABELS = {spec['name']: spec['label'] for spec in FIELDS}
 CODE_FIELDS = ('codigo_sexo', 'codigo_nombre', 'codigo_apellido', 'codigo_nacimiento')
 IUA_FIELDS = {'carga_viral': 'iua_carga_viral', 'cd4_cd8': 'iua_cd4'}
@@ -75,7 +83,7 @@ def pdf_values(values):
                         'F' if female and not male else 'M' if male and not female else '')
     for key, value in zip(CODE_FIELDS, (code[:1], code[1:3], code[3:5], code[5:])):
         result[key] = value
-    for key in (*PATIENT_INPUTS, 'paciente_codigo'):
+    for key in (*PATIENT_INPUTS, 'paciente_codigo', *SAMO_INPUTS):
         result.pop(key, None)
     for group, (_, options) in GROUPS.items():
         choice = result.pop(group, '')
@@ -84,4 +92,33 @@ def pdf_values(values):
         for _, key in options:
             if key:
                 result[key] = key == choice
+    return result
+
+
+def samo_values(values, today=None):
+    """Deriva una copia, sin alterar el borrador de HIV ni los SAMO independientes."""
+    from app.forms.samo_fields import numeric_value
+
+    hiv = pdf_values(values)
+    companion = apply_defaults(values)
+    code = ''.join(hiv[key] for key in CODE_FIELDS)
+    result = {
+        'establecimiento': hiv.get('establecimiento', ''),
+        'paciente_apellido_nombre': code,
+        'paciente_dni': numeric_value('paciente_dni', hiv.get('paciente_dni', '')),
+        'paciente_genero_f': bool(values.get('paciente_genero_f')),
+        'paciente_genero_m': bool(values.get('paciente_genero_m')),
+        'fecha_solicitud': hiv.get('fecha_solicitud', ''),
+        'solicitudes': '\n'.join(study for key, study in SAMO_STUDIES.items() if values.get(key)),
+        **{key.removeprefix('samo_'): companion.get(key, '') for key in SAMO_INPUTS},
+    }
+    birth = str(values.get('paciente_fecha_nacimiento', '')).strip()
+    if birth:
+        birthday = datetime.strptime(birth, '%d/%m/%Y').date()
+        requested = str(result['fecha_solicitud']).strip()
+        reference = datetime.strptime(requested, '%d/%m/%Y').date() if requested else today or date.today()
+        age = reference.year - birthday.year - ((reference.month, reference.day) < (birthday.month, birthday.day))
+        if not 0 <= age <= 99:
+            raise ValueError('Revisá el nacimiento y la fecha de solicitud: la edad debe caber en los dos casilleros del SAMO.')
+        result['paciente_edad'] = str(age)
     return result

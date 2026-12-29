@@ -3,6 +3,9 @@ import json
 from pathlib import Path
 from app.services.signature_data import decode_signature
 import app.forms.samo_fields as samo
+from app.forms import tuberculosis_fields as tuberculosis
+from app.forms import sfi_fields as sfi
+from app.forms.epidemiologia_fields import LEPTO, MPOX
 
 PROFILE_FIELDS = {
     'surname': 'Apellido(s) *', 'given_names': 'Nombre(s) *',
@@ -15,16 +18,30 @@ PROFILE_FIELDS = {
     'institution_email': 'Email del establecimiento',
 }
 PROFESSIONAL_FIELDS = {
+    LEPTO: {
+        'profesional_apellido_nombre': 'full_name', 'institucion': 'institution',
+        'institucion_localidad': 'city', 'institucion_telefono': 'institution_phone',
+        'institucion_email': 'institution_email',
+    },
+    MPOX: {
+        'profesional_apellido_nombre': 'full_name', 'institucion': 'institution',
+        'provincia': 'province', 'departamento': 'department',
+        'profesional_telefono': 'phone', 'profesional_email': 'email',
+        'notificador_nombre': 'full_name', 'notificador_telefono': 'phone',
+    },
+    sfi.TEMPLATE: {
+        'profesional_apellido_nombre': 'full_name', 'institucion': 'institution',
+        'provincia': 'province', 'departamento': 'department',
+        'profesional_telefono': 'phone', 'profesional_email': 'email',
+    },
     'Cisticercosis — envío de muestras': {
         'profesional_apellido_nombre': 'full_name', 'institucion_solicitante': 'institution',
         'profesional_telefono': 'phone', 'profesional_email': 'email',
     },
     'SAMO — órdenes de laboratorio': {'establecimiento': 'institution'},
-    'TBC — cultivo': {'solicitante_estudio': 'full_name'},
-    'GenXpert': {
-        'institucion': 'institution', 'profesional': 'full_name',
-        'solicitante_estudio': 'full_name', 'institucion_telefono': 'institution_phone',
-        'institucion_correo': 'institution_email',
+    tuberculosis.TEMPLATE: {
+        'institucion': 'institution', 'profesional_apellido_nombre': 'full_name',
+        'profesional_telefono': 'phone', 'profesional_email': 'email',
     },
     'Hidatidosis — ficha epidemiológica': {
         'profesional_apellido_nombre': 'full_name',

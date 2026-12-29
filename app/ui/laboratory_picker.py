@@ -4,10 +4,10 @@ from tkinter import ttk
 from app.ui.platform_support import UI_FONT
 import unicodedata
 
-from app.forms.samo_fields import STUDIES, PACKAGES, serology_name
+from app.forms.samo_fields import STUDIES, PACKAGES, SEPARATE_STUDIES, serology_name
 
 PACKAGE_OPTIONS = {f'{name} (paquete)': studies for name, studies in PACKAGES.items()}
-SEARCH_OPTIONS = (*PACKAGE_OPTIONS, *STUDIES)
+SEARCH_OPTIONS = (*PACKAGE_OPTIONS, *STUDIES, *SEPARATE_STUDIES)
 
 
 def normalized(text):
@@ -29,8 +29,9 @@ def merge_studies(current, studies):
 
 
 class LaboratoryPicker(ttk.Frame):
-    def __init__(self, parent, app, value=''):
+    def __init__(self, parent, app, value='', separate_orders=None):
         super().__init__(parent)
+        self.separate_orders = separate_orders
         self.columnconfigure(0, weight=1)
         self.query = tk.StringVar()
         self.search = ttk.Entry(self, textvariable=self.query)
@@ -150,9 +151,14 @@ class LaboratoryPicker(ttk.Frame):
         if selected:
             study = self.suggestions.get(selected[0])
         if study:
+            separate = next((items for name, items in SEPARATE_STUDIES.items()
+                             if normalized(name) == normalized(study)), None)
             package = next((items for name, items in PACKAGE_OPTIONS.items()
                             if normalized(name) == normalized(study)), None)
-            self.append_studies(package if package is not None else (study,))
+            if separate is not None and self.separate_orders is not None:
+                self.separate_orders(separate)
+            else:
+                self.append_studies(package if package is not None else (study,))
             self.query.set('')
             self.filter_options()
         self.search.focus_set()

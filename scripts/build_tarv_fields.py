@@ -2,7 +2,7 @@
 
 import pymupdf as fitz
 
-from scripts.build_genxpert_fields import save_atomic
+from scripts.pdf_output import save_atomic
 from app.forms.tarv_fields import FIELDS, COPY_OFFSET, SECOND_PREFIX
 
 from app.paths import ORIGINALS_DIR, TEMPLATES_DIR

@@ -4,20 +4,24 @@ import binascii
 import struct
 
 import pymupdf as fitz
-from app.forms.genxpert_fields import FIELDS as GENXPERT_FIELDS
+from app.forms import tuberculosis_fields as tuberculosis
+from app.forms.hiv_fields import FIELDS as HIV_FIELDS
 
 MAX_PNG_BYTES = 2 * 1024 * 1024
 SIGNATURE_AREAS = {
+    'leptospirosis_rellenable.pdf': [(0, (343, 850, 479, 925))],
+    'viruela_mono_rellenable.pdf': [(2, (431, 624, 594, 694))],
     'cisticercosis_planilla_rellenable.pdf': [(1, (423, 703, 544, 739))],
+    'sfi_planilla_rellenable.pdf': [(3, (348, 137, 510, 153))],
     'SAMO_rellenable.pdf': [(0, (153, 293, 312, 339))],
-    'planilla_HIV_carga_viral_CD4_rellenable.pdf': [(0, (368.67, 696, 532, 736.67))],
+    'planilla_HIV_carga_viral_CD4_rellenable.pdf': [
+        (0, tuple(spec['rect'])) for spec in HIV_FIELDS if spec['name'] == 'firma_solicitante'
+    ],
     'TARV_recetario_rellenable.pdf': [
         (0, (42, 533, 408, 581)), (0, (434.04, 533, 800.04, 581)),
     ],
-    'TBC_cultivo_rellenable.pdf': [(0, (463.33, 652.67, 563.33, 688.67))],
-    'GenXpert_planilla_rellenable.pdf': [
-        (spec['page'], tuple(spec['rect'])) for spec in GENXPERT_FIELDS
-        if spec['name'] == 'firma_solicitante'
+    tuberculosis.PDF_NAME: [
+        (0, tuple(spec['rect'])) for spec in tuberculosis.FIELDS if spec['type'] == 'signature'
     ],
     'Hidatidosis ficha epidemiologica_rellenable.pdf': [(1, (296, 442, 542, 520))],
     'orden_de_internacion_rellenable.pdf': [

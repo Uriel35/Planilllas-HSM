@@ -17,12 +17,190 @@ from app.forms.samo_form import SamoForm
 
 
 class SamoTests(unittest.TestCase):
+    def test_new_order_copies_diagnosis(self):
+        diagnosis = Mock()
+        diagnosis.get.return_value = 'Diagnóstico compartido inicialmente'
+        form = SimpleNamespace(
+            app=SimpleNamespace(controls={'diagnostico': diagnosis}, professional={},
+                                install_shortcuts=Mock(), install_form_navigation=Mock(),
+                                canvas=Mock(), persist_session=Mock()),
+            orders=[(Mock(), None)], build_order=Mock(), update_buttons=Mock(), tabs=Mock())
+        SamoForm.add_order(form)
+        index, draft = form.build_order.call_args.args
+        self.assertEqual(index, 1)
+        self.assertEqual(draft['samo_2:diagnostico'], diagnosis.get())
+
+    def test_independent_diagnoses_survive_session_and_pdf(self):
+        values = {'cantidad_samo': '4', 'diagnostico': 'Diagnóstico inicial',
+                  'samo_2:diagnostico': 'Diagnóstico diferente', 'samo_3:diagnostico': ''}
+        with tempfile.TemporaryDirectory() as folder:
+            session = Path(folder) / 'session.json'
+            save_session(session, dict(version=1, patient={}, drafts={samo.TEMPLATE: values}, saved={}))
+            restored = load_session(session)['drafts'][samo.TEMPLATE]
+            expected = ['Diagnóstico inicial', 'Diagnóstico diferente', '', 'Diagnóstico inicial']
+            self.assertEqual([page['diagnostico'] for page in samo.prescription_pages(restored)], expected)
+            output = Path(folder) / 'diagnosticos.pdf'
+            generate_pdf(TEMPLATES[samo.TEMPLATE], output, restored)
+            with fitz.open(output) as doc:
+                for index, diagnosis in enumerate(expected):
+                    page = doc[index // 2]
+                    offset = page.rect.height / 2 if index % 2 else 0
+                    rect = fitz.Rect(samo.RECTS['diagnostico'][0]) + (0, offset, 0, offset)
+                    self.assertEqual(page.get_text(clip=rect).strip(), diagnosis)
+
+    def test_larger_requests_without_rp_and_legacy_xray_name(self):
+        for old_name in ('Rx de torax frente y perfil', 'Rx de torax de frente y perfil'):
+            self.assertEqual(samo.format_studies(old_name), samo.XRAY_STUDY)
+            self.assertEqual(samo.study_location(old_name), 'Imagenes')
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'legible.pdf'
+            generate_pdf(TEMPLATES[samo.TEMPLATE], output,
+                         {'solicitudes': 'Hemograma; Urea'})
+            with fitz.open(output) as doc:
+                rect = fitz.Rect(samo.RECTS['solicitudes'][0])
+                text = doc[0].get_text(clip=rect)
+                self.assertNotIn('Rp./', text)
+                self.assertIn('Hemograma', text)
+                spans = [span for block in doc[0].get_text('dict', clip=rect)['blocks']
+                         for line in block.get('lines', []) for span in line['spans']
+                         if span['text'].strip() in ('- Hemograma', '- Urea')]
+                self.assertEqual(len(spans), 2)
+                self.assertTrue(all(span['size'] == 11 for span in spans))
+
+    def test_picker_routes_ppd_and_xray_to_separate_orders(self):
+        from app.ui.laboratory_picker import SEARCH_OPTIONS
+        for option, studies in samo.SEPARATE_STUDIES.items():
+            with self.subTest(option=option):
+                self.assertIn(option, SEARCH_OPTIONS)
+                picker = SimpleNamespace(query=Mock(), suggestions=Mock(), separate_orders=Mock(),
+                                         append_studies=Mock(), filter_options=Mock(), search=Mock())
+                picker.query.get.return_value = option.upper()
+                picker.suggestions.curselection.return_value = ()
+                self.assertEqual(LaboratoryPicker.add_study(picker), 'break')
+                picker.separate_orders.assert_called_once_with(studies)
+                picker.append_studies.assert_not_called()
+                picker.query.set.assert_called_once_with('')
+
+    def test_ppd_and_xray_selection_creates_dedicated_orders(self):
+        class Value:
+            def __init__(self, value=''):
+                self.value = value
+            def get(self, *_):
+                return self.value
+            def set(self, value):
+                self.value = value
+
+        for selected, studies in samo.SEPARATE_STUDIES.items():
+            for existing in ('', 'Hemograma; Urea'):
+                with self.subTest(selected=selected, existing=existing):
+                    controls = {}
+                    form = SimpleNamespace(app=SimpleNamespace(controls=controls, persist_session=Mock()),
+                                           orders=[], tabs=Mock(), update_buttons=Mock())
+                    def add_order(persist=False):
+                        prefix = samo.order_prefix(len(form.orders))
+                        for key in samo.RECTS:
+                            controls[prefix + key] = Value()
+                        controls[prefix + 'solicitudes_texto_libre'] = Value(False)
+                        controls[prefix + 'texto_libre'] = Value()
+                        form.orders.append((f'frame{len(form.orders)}', None))
+                    form.add_order = add_order
+                    add_order()
+                    controls['solicitudes'].set(existing)
+                    controls['ubicacion'].set('Neumotisiología')
+                    controls['fecha_solicitud'].set('30/09/2026')
+                    SamoForm.add_separate_studies(form, '', studies)
+                    expected = ([existing] if existing else []) + list(studies)
+                    self.assertEqual([controls[samo.order_prefix(i) + 'solicitudes'].get()
+                                      for i in range(len(form.orders))], expected)
+                    for i in range(len(form.orders)):
+                        prefix = samo.order_prefix(i)
+                        self.assertEqual(controls[prefix + 'ubicacion'].get(),
+                                         samo.STUDY_LOCATIONS.get(expected[i], 'Neumotisiología'))
+                        self.assertEqual(controls[prefix + 'fecha_solicitud'].get(), '30/09/2026')
+                    SamoForm.add_separate_studies(form, '', studies)
+                    self.assertEqual(len(form.orders), len(expected))
+                    values = {key: value.get() for key, value in controls.items()}
+                    values['cantidad_samo'] = str(len(form.orders))
+                    self.assertEqual([page['solicitudes'] for page in samo.prescription_pages(values)],
+                                     [samo.format_studies(value) for value in expected])
+
+    def test_study_locations_default_and_remain_editable(self):
+        values = apply_form_defaults(samo.PPD_TEMPLATE, {})
+        self.assertEqual(values['ubicacion'], 'Neumotisiologia')
+        self.assertEqual(values['samo_2:ubicacion'], 'Imagenes')
+        values.update(ubicacion='Otro servicio', **{'samo_2:ubicacion': ''})
+        self.assertEqual(apply_form_defaults(samo.PPD_TEMPLATE, values), values)
+
+    def test_free_text_and_locations_are_independent_and_survive_session(self):
+        text = 'Solicito evaluación por Dermatología; traer estudios previos.\nControl en consultorio.'
+        values = {'cantidad_samo': '3', 'solicitudes': 'Hemograma; Urea',
+                  'solicitudes_texto_libre': True, 'texto_libre': text, 'ubicacion': 'Dermatología',
+                  'samo_2:solicitudes': 'Hepatograma; Creatinina',
+                  'samo_2:texto_libre': 'Texto oculto', 'samo_2:ubicacion': 'Neumotisiología',
+                  'samo_3:solicitudes_texto_libre': True,
+                  'samo_3:texto_libre': 'Consulta de control', 'samo_3:ubicacion': 'Clínica médica'}
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            session = folder / 'session.json'
+            save_session(session, dict(version=1, patient={}, drafts={samo.TEMPLATE: values}, saved={}))
+            restored = load_session(session)['drafts'][samo.TEMPLATE]
+            self.assertEqual(restored, values)
+            output = folder / 'ordenes.pdf'
+            generate_pdf(TEMPLATES[samo.TEMPLATE], output, restored)
+            with fitz.open(output) as doc:
+                self.assertEqual(len(doc), 2)
+                for i, location in enumerate(('Dermatología', 'Neumotisiología', 'Clínica médica')):
+                    page = doc[i // 2]
+                    offset = page.rect.height / 2 if i % 2 else 0
+                    rect = fitz.Rect(samo.RECTS['ubicacion'][0]) + (0, offset, 0, offset)
+                    lines = [line for block in page.get_text('dict', clip=rect)['blocks']
+                             for line in block.get('lines', [])
+                             if any(span['text'].strip() for span in line['spans'])]
+                    self.assertEqual(len(lines), 1)
+                    self.assertEqual(lines[0]['dir'], (0, -1))
+                    span = lines[0]['spans'][0]
+                    self.assertEqual(span['text'], location)
+                    self.assertEqual(span['font'], 'Helvetica-Bold')
+                    self.assertEqual(span['size'], 20)
+                    self.assertTrue(rect.contains(fitz.Rect(span['bbox'])))
+                rect = fitz.Rect(samo.RECTS['solicitudes'][0])
+                actual = ' '.join(doc[0].get_text(clip=rect).split())
+                self.assertEqual(actual, ' '.join(text.split()))
+                # La oración atraviesa el centro del bloque sin convertirse en dos columnas.
+                spans = [span for block in doc[0].get_text('dict', clip=rect)['blocks']
+                         for line in block.get('lines', []) for span in line['spans']]
+                self.assertTrue(any(span['bbox'][0] < rect.x0 + 10 and
+                                    span['bbox'][2] > (rect.x0 + rect.x1) / 2 for span in spans))
+                for page in doc:
+                    self.assertFalse(list(page.widgets()))
+                    self.assertNotIn('Texto oculto', page.get_text())
+                self.assertNotIn('Hemograma', doc[0].get_text(clip=rect))
+            # Cambiar a estudios conserva el borrador libre y recupera las columnas.
+            values['solicitudes_texto_libre'] = False
+            page_values = samo.prescription_pages(values)[0]
+            self.assertEqual(page_values['solicitudes'], 'Hemograma\nUrea')
+            self.assertEqual(values['texto_libre'], text)
+
+    def test_free_text_and_location_overflow_preserve_previous_pdf(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'orden.pdf'
+            generate_pdf(TEMPLATES[samo.TEMPLATE], output, {})
+            before = output.read_bytes()
+            for values in ({'solicitudes_texto_libre': True, 'texto_libre': 'Texto largo ' * 1000},
+                           {'ubicacion': 'Servicio extenso ' * 100}):
+                with self.subTest(values=values), self.assertRaises(ValueError):
+                    generate_pdf(TEMPLATES[samo.TEMPLATE], output, values)
+                self.assertEqual(output.read_bytes(), before)
+            # Un borrador oculto largo no bloquea el modo de estudios.
+            generate_pdf(TEMPLATES[samo.TEMPLATE], output,
+                         {'texto_libre': 'Texto largo ' * 1000, 'solicitudes': 'Hemograma'})
+
     def test_ppd_and_xray_preset(self):
         template = samo.PPD_TEMPLATE
         values = apply_form_defaults(template, {})
         self.assertEqual(values['cantidad_samo'], '2')
         self.assertEqual(values['solicitudes'], 'PPD')
-        self.assertEqual(values['samo_2:solicitudes'], 'Rx de torax de frente y perfil')
+        self.assertEqual(values['samo_2:solicitudes'], samo.XRAY_STUDY)
         self.assertEqual(values['fecha_solicitud'], values['samo_2:fecha_solicitud'])
         values = apply_professional(template, values,
                                     {'surname': 'Uno', 'given_names': 'Dos', 'institution': 'Hospital'})
@@ -38,11 +216,11 @@ class SamoTests(unittest.TestCase):
             generate_pdf(TEMPLATES[template], output, values)
             with fitz.open(output) as doc:
                 self.assertEqual(len(doc), 1)
-                for index, expected in enumerate(('PPD', 'Rx de torax de frente y perfil')):
+                for index, expected in enumerate(('PPD', samo.XRAY_STUDY)):
                     rect = fitz.Rect(samo.RECTS['solicitudes'][0])
                     offset = index * doc[0].rect.height / 2
                     rect += (0, offset, 0, offset)
-                    self.assertEqual(' '.join(doc[0].get_text(clip=rect).split()), expected)
+                    self.assertEqual(' '.join(doc[0].get_text(clip=rect).split()), '- ' + expected)
         values['solicitudes'] = ''
         values['samo_2:solicitudes'] = 'Otro estudio'
         self.assertEqual(apply_form_defaults(template, values), values)
@@ -69,7 +247,7 @@ class SamoTests(unittest.TestCase):
                     self.assertTrue(left.strip())
                     self.assertTrue(right.strip())
                     for study in studies:
-                        self.assertIn(study, (left + right).splitlines())
+                        self.assertIn('- ' + study, (left + right).splitlines())
                     self.assertNotIn(';', left + right)
                     if len(items) > len(studies):
                         self.assertNotIn('Serología', left)
@@ -104,7 +282,7 @@ class SamoTests(unittest.TestCase):
                             page = doc[i // 2]
                             offset = page.rect.height / 2 if i % 2 else 0
                             rect = fitz.Rect(samo.RECTS['solicitudes'][0]) + (0, offset, 0, offset)
-                            self.assertEqual(page.get_text(clip=rect).strip(), f'Estudio {i + 1}')
+                            self.assertEqual(page.get_text(clip=rect).strip(), f'- Estudio {i + 1}')
                             self.assertFalse(list(page.widgets()))
 
     def test_single_order_and_overflow(self):
@@ -124,7 +302,8 @@ class SamoTests(unittest.TestCase):
                 for key, value in values.items():
                     for rect in samo.RECTS[key]:
                         separator = '' if key in samo.NUMERIC_CELLS else ' '
-                        expected = value.replace(';', '') if key == 'solicitudes' else value
+                        expected = (' '.join('- ' + item.strip() for item in value.split(';'))
+                                    if key == 'solicitudes' else value)
                         self.assertEqual(separator.join(doc[0].get_text(clip=fitz.Rect(rect)).split()), expected)
             saved = output.read_bytes()
             with self.assertRaises(ValueError):
@@ -152,7 +331,8 @@ class SamoTests(unittest.TestCase):
                     offset = page.rect.height / 2 if index % 2 else 0
                     for key, expected in (('paciente_apellido_nombre', name), ('solicitudes', study)):
                         rect = fitz.Rect(samo.RECTS[key][0]) + (0, offset, 0, offset)
-                        self.assertEqual(page.get_text(clip=rect).strip(), expected)
+                        self.assertEqual(page.get_text(clip=rect).strip(),
+                                         '- ' + expected if key == 'solicitudes' else expected)
                 bottom = doc[1].get_pixmap(clip=fitz.Rect(0, doc[1].rect.height / 2, doc[1].rect.width,
                                                        doc[1].rect.height), colorspace=fitz.csGRAY)
                 self.assertEqual(set(bottom.samples), {255})
@@ -180,7 +360,7 @@ class SamoTests(unittest.TestCase):
         ets = samo.PACKAGES['Serología ETS']
         self.assertEqual(ets, ('Serología HIV', 'VDRL', 'HBV (AgS, Ac-S, Ac-core)', 'HCV'))
         hiv = samo.PACKAGES['Serología control de HIV']
-        self.assertEqual(hiv, ('VDRL', 'HBV (AgS, Ac-S, Ac-core)', 'HCV',
+        self.assertEqual(hiv, ('VDRL', 'HBV (AgS, Ac-S, Ac-core)', 'HCV', 'HAV',
                                'HSV-1', 'HSV-2', 'Chagas', 'Toxoplasmosis', 'CMV', 'VZV', 'EBV'))
         merged = merge_studies('Estudio propio; serologia hiv', ets)
         self.assertEqual(merged, 'Estudio propio; serologia hiv; VDRL; HBV (AgS, Ac-S, Ac-core); HCV')
@@ -190,7 +370,7 @@ class SamoTests(unittest.TestCase):
             generate_pdf(TEMPLATES[samo.TEMPLATE], output, {'solicitudes': merge_studies('', hiv)})
             with fitz.open(output) as doc:
                 actual = ' '.join(doc[0].get_text(clip=fitz.Rect(samo.RECTS['solicitudes'][0])).split())
-                self.assertEqual(actual, 'Serología: ' + ', '.join(hiv))
+                self.assertEqual(actual, '- Serología: ' + ', '.join(hiv))
 
     def test_serology_heading_survives_removing_studies(self):
         studies = list(samo.PACKAGES['Serología control de HIV'])

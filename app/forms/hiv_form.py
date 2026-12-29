@@ -94,6 +94,24 @@ class HivForm(PatientCodeMixin, ttk.Frame):
         control = app.controls['finalidad']
         self.traces.append((control, control.trace_add('write', self.update_email)))
         self.update_email()
+        companion = ttk.Frame(self)
+        companion.grid(row=5, column=0, sticky='ew', pady=(12, 0))
+        companion.columnconfigure(1, weight=1)
+        ttk.Label(companion, text='SAMO acompañante', style='Section.TLabel').grid(
+            row=0, column=0, columnspan=2, sticky='w', pady=(0, 8))
+        for row, (key, title) in enumerate(hiv.SAMO_INPUTS.items(), start=1):
+            control = tk.StringVar(value=draft.get(key, hiv.SAMO_DEFAULTS.get(key, '')))
+            app.controls[key] = control
+            ttk.Label(companion, text=title).grid(row=row, column=0, sticky='w', padx=(0, 8))
+            entry = ttk.Entry(companion, textvariable=control)
+            entry.grid(row=row, column=1, sticky='ew', pady=6)
+            entry.bind('<FocusIn>', app.reveal_field)
+        self.companion_hint = ttk.Label(self, wraplength=520,
+            text='El PDF incluye un SAMO en una segunda hoja, con el código del paciente como nombre. '
+                 'Sala y cama se toman del último SAMO donde las indicaste y se pueden editar aquí. '
+                 'Se solicitan únicamente las determinaciones marcadas y se incluye la misma firma si está activada. '
+                 'Al exportar la cola se puede compartir hoja con otra planilla de media página.')
+        self.companion_hint.grid(row=6, column=0, sticky='ew', pady=(12, 0))
         self.bind('<Destroy>', self.cleanup, add='+')
 
     def update_email(self, *_):

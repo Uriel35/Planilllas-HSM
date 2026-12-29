@@ -32,7 +32,10 @@ class TarvTests(unittest.TestCase):
         self.assertEqual(other['Nombre'], 'Juan Carlos')
         self.assertEqual(other['Apellido'], 'Pérez')
         self.assertEqual(other['Fecha de Nacimiento'], '03/07/1985')
-        self.assertTrue(session.apply('GenXpert', {})['paciente_genero_m'])
+        tuberculosis = session.apply('Tuberculosis', {})
+        self.assertTrue(tuberculosis['paciente_genero_m'])
+        self.assertEqual(tuberculosis['paciente_apellido_nombre:surname'], 'Pérez')
+        self.assertEqual(tuberculosis['paciente_apellido_nombre:given_names'], 'Juan Carlos')
         pages = prescription_pages(dict(draft, meses='4'))
         for page in pages:
             self.assertEqual(page['paciente_codigo'], 'MJUPE03071985')
@@ -40,6 +43,17 @@ class TarvTests(unittest.TestCase):
             self.assertNotIn('paciente_nombres', page)
         session.update(TEMPLATE, dict(draft, paciente_nombres=''), draft)
         self.assertEqual(session.apply('Toxoplasmosis — planilla', {})['Nombre'], '')
+
+    def test_names_entered_in_tuberculosis_transfer_to_tarv(self):
+        session = PatientSession()
+        session.update('Tuberculosis', {
+            'paciente_apellido_nombre:surname': 'Pérez Gómez',
+            'paciente_apellido_nombre:given_names': 'Ana María',
+        }, {})
+        self.assertEqual(session.apply(TEMPLATE, {}), {
+            'paciente_apellido': 'Pérez Gómez',
+            'paciente_nombres': 'Ana María',
+        })
 
     def test_reason_transitions_and_months(self):
         for reason in REASONS:
@@ -74,6 +88,8 @@ class TarvTests(unittest.TestCase):
                 with fitz.open(path) as doc:
                     self.assertEqual(len(doc), months // 2)
                     for index, page in enumerate(doc):
+                        self.assertLess(page.rect.width, page.rect.height)
+                        self.assertEqual(page.rotation, 90)
                         self.assertIn(next_month('31/01/2028', index * 2), page.get_text())
                         self.assertIn(next_month('31/01/2028', index * 2 + 1), page.get_text())
                         self.assertEqual(page.get_text().count('12345678'), 2)

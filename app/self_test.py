@@ -10,6 +10,7 @@ import pymupdf as fitz
 
 from app.application import TEMPLATES, apply_form_defaults, generate_pdf, read_fields
 from app.services.session_storage import load_session, save_session
+from app.services.pdf_queue import PdfQueue
 from app.ui.app_theme import apply_theme
 from app.ui.pdf_preview import PdfPreview
 
@@ -28,6 +29,7 @@ def run(report_path):
         preview = PdfPreview(root)
         with tempfile.TemporaryDirectory(prefix='planillas-prueba-') as folder:
             folder = Path(folder)
+            queue = PdfQueue(folder / 'cola.json')
             session = {'version': 1, 'patient': {'surname': 'Prueba áéíóú'}, 'drafts': {}, 'saved': {}}
             save_session(folder / 'sesión.json', session)
             assert load_session(folder / 'sesión.json') == session
@@ -38,9 +40,15 @@ def run(report_path):
                 with fitz.open(target) as document:
                     assert len(document) and not any(list(p.widgets()) for p in document)
                 preview.load(target.read_bytes(), name, reset=True)
+                queue.add(name, target.read_bytes())
                 root.update_idletasks()
                 assert preview.images, f'No se renderizó: {name}'
                 report['templates'] += 1
+            restored = PdfQueue(folder / 'cola.json')
+            combined = restored.export(folder / 'cola.pdf', compact=False)
+            with fitz.open(combined) as document:
+                assert len(document) == queue.page_count
+            report['queue_pages'] = queue.page_count
             preview.destroy()
         report['ok'] = True
     except Exception:

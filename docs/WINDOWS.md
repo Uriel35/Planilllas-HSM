@@ -16,7 +16,10 @@ El ejecutable guarda los datos de cada usuario en:
 ```text
 %LOCALAPPDATA%\PlanillasPDF\data\datos_formularios.json
 %LOCALAPPDATA%\PlanillasPDF\data\profesionales.json
+%LOCALAPPDATA%\PlanillasPDF\data\cola_pdfs.json
+%LOCALAPPDATA%\PlanillasPDF\data\cola_pdfs_archivos\
 %LOCALAPPDATA%\PlanillasPDF\output\planilla_llena.pdf
+%LOCALAPPDATA%\PlanillasPDF\output\cola_planillas.pdf
 ```
 
 Podés pegar `%LOCALAPPDATA%\PlanillasPDF` en la barra del Explorador de archivos. No hacen falta permisos de administrador. Actualizar la carpeta del programa no reemplaza estos datos. Para hacer un respaldo, cerrar la aplicación y copiar su carpeta `data`. Una copia nueva del programa no incluye los perfiles ni pacientes del desarrollador.

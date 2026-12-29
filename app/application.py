@@ -13,7 +13,9 @@ import unicodedata
 
 import pymupdf as fitz
 import copy
-from app.services.patient_data import FULL_NAME_FIELDS, PatientSession
+from app.services.patient_data import FULL_NAME_FIELDS, PATIENT_FIELDS, PatientSession
+from app.ui.form_feedback import FormFeedback
+from app.services.form_validation import validate_values
 from app.services.session_storage import load_session, save_session
 from app.services.professional_data import load_profiles, apply_professional
 from app.ui.professional_dialog import ProfessionalDialog
@@ -21,25 +23,32 @@ from app.services.signature_data import SIGNATURE_AREAS, decode_signature, valid
 from app.ui.pdf_preview import PdfPreview
 from app.ui.app_theme import apply_theme
 import app.forms.film_array_fields as film_array
-import app.forms.genxpert_fields as genxpert
-import app.forms.tbc_cultivo_fields as tbc
+import app.forms.internacion_fields as internacion
+import app.forms.tuberculosis_fields as tuberculosis
 import app.forms.tarv_fields as tarv
 from app.forms.tarv_form import TarvForm
 import app.forms.hiv_fields as hiv
 from app.forms.hiv_form import HivForm
 import app.forms.samo_fields as samo
 import app.forms.cisticercosis_fields as cisticercosis
+import app.forms.sfi_fields as sfi
+from app.forms.epidemiologia_fields import FICHAS
 from app.ui.laboratory_picker import LaboratoryPicker
 from app.forms.samo_form import SamoForm
+from app.services.pdf_queue import PdfQueue
+from app.services.pdf_orientation import portrait_tarv
+from app.ui.pdf_queue_dialog import PdfQueueDialog
 
 from app.paths import (TEMPLATES_DIR, FIELDS_DIR, OUTPUT_PDF, SESSION_FILE,
-                       PROFILES_FILE, ensure_runtime_directories)
+                       PROFILES_FILE, QUEUE_FILE, QUEUE_PDF, ensure_runtime_directories)
 PCR_CHECKBOX_FIELDS = {
     field['name'] for field in json.loads((FIELDS_DIR / 'pcr_virus_fields.json').read_text(encoding='utf-8'))
     if field['type'] == 'checkbox'
 }
 TEMPLATES = {
     cisticercosis.TEMPLATE: TEMPLATES_DIR / 'cisticercosis_planilla_rellenable.pdf',
+    **{name: TEMPLATES_DIR / ficha.pdf for name, ficha in FICHAS.items()},
+    sfi.TEMPLATE: TEMPLATES_DIR / 'sfi_planilla_rellenable.pdf',
     samo.TEMPLATE: TEMPLATES_DIR / 'SAMO_rellenable.pdf',
     samo.PPD_TEMPLATE: TEMPLATES_DIR / 'SAMO_rellenable.pdf',
     "Hidatidosis — ficha epidemiológica": TEMPLATES_DIR / "Hidatidosis ficha epidemiologica_rellenable.pdf",
@@ -47,8 +56,7 @@ TEMPLATES = {
     "Orden de internación": TEMPLATES_DIR / "orden_de_internacion_rellenable.pdf",
     "PCR de virus": TEMPLATES_DIR / "PCR_virus_respiratorios_planilla_rellenable.pdf",
     "Film Array": TEMPLATES_DIR / "film_array_formulario_rellenable.pdf",
-    "GenXpert": TEMPLATES_DIR / "GenXpert_planilla_rellenable.pdf",
-    "TBC — cultivo": TEMPLATES_DIR / "TBC_cultivo_rellenable.pdf",
+    tuberculosis.TEMPLATE: TEMPLATES_DIR / tuberculosis.PDF_NAME,
     tarv.TEMPLATE: TEMPLATES_DIR / "TARV_recetario_rellenable.pdf",
     hiv.TEMPLATE: TEMPLATES_DIR / "planilla_HIV_carga_viral_CD4_rellenable.pdf",
 }
@@ -130,15 +138,8 @@ def apply_form_defaults(template, values):
     if template == tarv.TEMPLATE:
         result.setdefault('son_iguales', True)
         result.setdefault('meses', '2')
-    if template == 'GenXpert':
-        defaults = {
-            'servicio': 'Infectología',
-            'institucion_correo': 'residenciainfectohsm@gmail.com',
-            'fecha_solicitud': date.today().strftime('%d/%m/%Y'),
-        }
-        for key, value in defaults.items():
-            if not str(result.get(key) or '').strip():
-                result[key] = value
+    if template == tuberculosis.TEMPLATE and not result.get('fecha_solicitud'):
+        result['fecha_solicitud'] = date.today().strftime('%d/%m/%Y')
     if template == 'Film Array':
         for key in film_array.CHECKBOX_FIELDS & result.keys():
             result[key] = checkbox_value(result[key])
@@ -169,23 +170,39 @@ def normalize_pcr_choice(value):
 
 def read_fields(path):
     fields = []
+    is_tuberculosis = Path(path).resolve() == TEMPLATES[tuberculosis.TEMPLATE].resolve()
     with fitz.open(path) as doc:
         seen = set()
         for page in doc:
             for widget in page.widgets():
                 configure_field(path, widget)
+                if is_tuberculosis and widget.field_name in tuberculosis.REPEATED_FIELDS:
+                    continue
                 if widget.field_name in seen:
                     continue
                 seen.add(widget.field_name)
                 fields.append({"name": widget.field_name, "type": widget.field_type,
+                               "rect": tuple(widget.rect),
                                "multiline": bool(widget.field_flags & 4096),
                                "choices": (['Sí', 'No'] if Path(path).resolve() == TEMPLATES['PCR de virus'].resolve()
                                            and widget.field_name in PCR_PRINTED_CHOICES else widget.choice_values or [])})
     if not fields:
         raise ValueError("Esta plantilla todavía no tiene campos configurados.")
+    if Path(path).resolve() == TEMPLATES['Orden de internación'].resolve():
+        for key, before in (('superior_alta_hospitalaria', 'superior_alta_hospitalaria_medica'),
+                            ('superior_marcar_alta_derivacion', 'superior_alta_derivacion')):
+            index = next(i for i, field in enumerate(fields) if field['name'] == before)
+            fields.insert(index, {'name': key, 'type': fitz.PDF_WIDGET_TYPE_CHECKBOX,
+                                  'multiline': False, 'choices': []})
     if Path(path).resolve() == TEMPLATES['Film Array'].resolve():
         order = {key: index for index, key in enumerate(film_array.LABELS)}
         fields.sort(key=lambda field: order.get(field['name'], len(order)))
+    if Path(path).resolve() == TEMPLATES['PCR de virus'].resolve():
+        address = {field['name']: field for field in fields
+                   if field['name'] in ('domicilio_calle', 'domicilio_manzana')}
+        if len(address) == 2:
+            address['domicilio_calle']['rect'] = tuple(
+                fitz.Rect(address['domicilio_calle']['rect']) | fitz.Rect(address['domicilio_manzana']['rect']))
     return fields
 
 
@@ -242,7 +259,7 @@ def generate_pdf(source, destination, values, signature_png=None):
         raise ValueError("Elegí otro archivo de destino para conservar la plantilla original.")
     pages = tarv.prescription_pages(values) if source.resolve() == TEMPLATES[tarv.TEMPLATE].resolve() else [values]
     if source.resolve() == TEMPLATES[hiv.TEMPLATE].resolve():
-        pages = [hiv.pdf_values(values)]
+        return _generate_hiv_with_samo(source, destination, values, signature_png)
     is_samo = source.resolve() == TEMPLATES[samo.TEMPLATE].resolve()
     if is_samo:
         pages = samo.prescription_pages(values)
@@ -267,6 +284,23 @@ def generate_pdf(source, destination, values, signature_png=None):
         os.replace(complete, destination)
 
 
+def _generate_hiv_with_samo(source, destination, values, signature_png):
+    """Una única copia atómica: HIV original y SAMO codificado en otra página."""
+    hiv_values = hiv.pdf_values(values)
+    samo_values = hiv.samo_values(values)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as folder, fitz.open() as combined:
+        hiv_path = Path(folder) / 'hiv.pdf'
+        samo_path = Path(folder) / 'samo.pdf'
+        _generate_single_pdf(source, hiv_path, hiv_values, signature_png)
+        generate_pdf(TEMPLATES[samo.TEMPLATE], samo_path, samo_values, signature_png)
+        with fitz.open(hiv_path) as hiv_pdf, fitz.open(samo_path) as samo_pdf:
+            combined.insert_pdf(hiv_pdf)
+            combined.insert_pdf(samo_pdf)
+        complete = Path(folder) / 'hiv_y_samo.pdf'
+        combined.save(complete, garbage=4, deflate=True)
+        os.replace(complete, destination)
+
+
 def _generate_single_pdf(source, destination, values, signature_png=None):
     if signature_png:
         validate_png(signature_png)
@@ -276,10 +310,27 @@ def _generate_single_pdf(source, destination, values, signature_png=None):
         is_pcr = source.resolve() == TEMPLATES['PCR de virus'].resolve()
         if is_pcr:
             values = apply_form_defaults('PCR de virus', values)
+        if source.resolve() == TEMPLATES[tuberculosis.TEMPLATE].resolve():
+            values = dict(values)
+            for target, original in tuberculosis.REPEATED_FIELDS.items():
+                values[target] = values.get(original, False)
         known = {w.field_name for p in doc for w in p.widgets()}
+        if source.resolve() == TEMPLATES[samo.TEMPLATE].resolve():
+            known.add('solicitudes_texto_libre')
+        is_internacion = source.resolve() == TEMPLATES['Orden de internación'].resolve()
+        if is_internacion:
+            known.update(internacion.EXTRA_LABELS)
         if values.keys() - known:
             raise ValueError("Hay datos que no pertenecen a esta plantilla.")
         for page in doc:
+            if is_internacion and page.number == 0:
+                for key in internacion.EXTRA_LABELS:
+                    selected = checkbox_value(values.get(key, False))
+                    if key == 'superior_alta_hospitalaria':
+                        selected = selected or any(checkbox_value(values.get(subtype, False)) for subtype in
+                            ('superior_alta_hospitalaria_medica', 'superior_alta_hospitalaria_voluntaria'))
+                    if selected:
+                        page.draw_oval(fitz.Rect(internacion.CIRCLE_RECTS[key]), color=(0, 0, 0), width=0.8)
             address_rect = None
             if is_pcr:
                 for address_widget in page.widgets():
@@ -296,9 +347,20 @@ def _generate_single_pdf(source, destination, values, signature_png=None):
                 if widget.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE:
                     continue
                 value = values.get(widget.field_name, '')
+                if (source.resolve() == TEMPLATES['Orden de internación'].resolve()
+                        and widget.field_name in internacion.CIRCLE_RECTS):
+                    # Las casillas están desplazadas: rodear las letras impresas.
+                    rect = fitz.Rect(internacion.CIRCLE_RECTS[widget.field_name])
+                    page.delete_widget(widget)
+                    if checkbox_value(value):
+                        page.draw_oval(rect, color=(0, 0, 0), width=0.8)
+                    continue
                 if source.resolve() == TEMPLATES[samo.TEMPLATE].resolve():
                     if widget.field_name == 'solicitudes':
-                        samo.draw_studies(page, widget, value)
+                        samo.draw_studies(page, widget, value, values.get('solicitudes_texto_libre', False))
+                        continue
+                    if widget.field_name == 'ubicacion':
+                        samo.draw_location(page, widget, value)
                         continue
                     if widget.field_name in samo.NUMERIC_CELLS:
                         samo.draw_numeric_cells(page, widget, value)
@@ -365,6 +427,9 @@ def _generate_single_pdf(source, destination, values, signature_png=None):
                 if rect.is_empty or not page.rect.contains(rect):
                     raise ValueError('El espacio de firma no es válido para esta plantilla.')
                 page.insert_image(rect, stream=signature_png, keep_proportion=True, overlay=True)
+        if source.resolve() == TEMPLATES[tarv.TEMPLATE].resolve():
+            # Girar después de completar campos y firmas en sus coordenadas originales.
+            portrait_tarv(doc)
         # Reemplazo atómico: un fallo no deja un PDF parcialmente escrito.
         fd, temporary = tempfile.mkstemp(suffix='.pdf', dir=destination.parent)
         os.close(fd)
@@ -393,10 +458,16 @@ class App(tk.Tk):
         self.loaded_values = {}
         self.last_persisted = None
         self.preview_key = None
+        self.queue_dialog = None
+        self.compact_queue = True
+        self.feedback = None
+        self.reset_snapshot = None
+        self.reset_edited = False
         apply_theme(self)
         try:
             previous = load_session(SESSION_FILE)
             profiles = load_profiles(PROFILES_FILE)
+            self.pdf_queue = PdfQueue(QUEUE_FILE)
         except (OSError, ValueError) as exc:
             messagebox.showerror('No se pudieron recuperar los datos',
                 f'{exc}\n\nLos archivos de datos se conservan sin cambios. '
@@ -411,24 +482,33 @@ class App(tk.Tk):
         self.professional = self.profiles[self.professional_id]
         self.patient.values = previous.get('patient', {})
         self.drafts = previous.get('drafts', {})
+        # Recuperar sala/cama de borradores guardados antes de compartir estos
+        # datos con el SAMO de HIV, sin cambiar los borradores originales.
+        for name, draft in reversed(list(self.drafts.items())):
+            if 'samo_ward' in self.patient.values:
+                break
+            if name in samo.TEMPLATES:
+                self.patient.update(name, draft, draft)
         self.drafts = {name: apply_professional(name, draft, self.professional, replace=True)
                        for name, draft in self.drafts.items()}
         self.saved = previous.get('saved', {})
         self.protocol('WM_DELETE_WINDOW', self.close)
-        sidebar = ttk.Frame(self, padding=18)
+        sidebar = ttk.Frame(self, padding=(22, 24), style='Sidebar.TFrame')
         sidebar.pack(side='left', fill='y')
-        ttk.Label(sidebar, text='Planillas', style='Title.TLabel').pack(anchor='w')
-        self.professional_label = ttk.Label(sidebar, wraplength=260)
-        self.professional_label.pack(anchor='w', pady=(12, 4))
+        ttk.Label(sidebar, text='ESPACIO DE TRABAJO', style='SidebarHeading.TLabel').pack(anchor='w')
+        ttk.Label(sidebar, text='Planillas', style='SidebarTitle.TLabel').pack(anchor='w', pady=(4, 0))
+        ttk.Label(sidebar, text='Completá · Revisá · Guardá', style='SidebarMuted.TLabel').pack(anchor='w', pady=(2, 22))
+        self.professional_label = ttk.Label(sidebar, wraplength=260, style='Sidebar.TLabel')
+        self.professional_label.pack(anchor='w', pady=(0, 8))
         self.update_professional_label()
-        ttk.Button(sidebar, text='Cambiar / editar profesional', command=self.change_professional).pack(anchor='w')
+        ttk.Button(sidebar, text='Cambiar / editar profesional', style='Sidebar.TButton', command=self.change_professional).pack(fill='x')
         self.include_signature = tk.BooleanVar(value=bool(self.professional.get('signature_png')))
         self.signature_checkbox = ttk.Checkbutton(sidebar, text='Incluir firma PNG en el PDF',
-                                                  variable=self.include_signature)
+                                                  variable=self.include_signature, style='Sidebar.TCheckbutton')
         self.signature_checkbox.pack(anchor='w', pady=(10, 4))
-        self.signature_info = ttk.Label(sidebar, wraplength=260)
+        self.signature_info = ttk.Label(sidebar, wraplength=260, style='SidebarMuted.TLabel')
         self.signature_info.pack(anchor='w')
-        ttk.Label(sidebar, text='Buscar por nombre (Ctrl + F)').pack(anchor='w', pady=(20, 5))
+        ttk.Label(sidebar, text='BUSCAR PLANILLA · Ctrl + F', style='SidebarHeading.TLabel').pack(anchor='w', pady=(24, 8))
         self.query = tk.StringVar()
         search = ttk.Entry(sidebar, textvariable=self.query, width=32)
         self.search = search
@@ -439,34 +519,63 @@ class App(tk.Tk):
         self.query.trace_add('write', lambda *_: self.filter_templates())
         self.listbox = tk.Listbox(sidebar, width=29, height=20, exportselection=False,
                                   activestyle='none', font=(UI_FONT, 10), relief='flat', borderwidth=0,
-                                  background='white', foreground='#243449', selectbackground='#147d8b',
+                                  background='#132d40', foreground='#e2edf4', selectbackground='#147d8b',
                                   selectforeground='white', highlightthickness=0)
         self.listbox.pack(fill='both', expand=True, pady=12)
         self.listbox.bind('<<ListboxSelect>>', self.select_template)
         self.listbox.bind('<Return>', self.open_result)
-        self.count = ttk.Label(sidebar)
+        self.count = ttk.Label(sidebar, style='SidebarMuted.TLabel')
         self.count.pack(anchor='w')
-        ttk.Button(sidebar, text='Atajos de teclado · F1', command=self.show_shortcuts).pack(anchor='w', pady=(10, 0))
+        self.queue_button = ttk.Button(sidebar, text=f'Ver cola ({len(self.pdf_queue.items)})',
+                                       command=self.show_pdf_queue, style='Sidebar.TButton')
+        self.queue_button.pack(fill='x', pady=(8, 0))
+        ttk.Button(sidebar, text='Atajos de teclado · F1', style='Sidebar.TButton', command=self.show_shortcuts).pack(fill='x', pady=(8, 0))
         split = ttk.Panedwindow(self, orient='horizontal')
         split.pack(side='left', fill='both', expand=True)
-        panel = ttk.Frame(split, padding=14)
+        panel = ttk.Frame(split, padding=(22, 20))
         split.add(panel, weight=1)
         self.preview = PdfPreview(split)
         split.add(self.preview, weight=1)
+        ttk.Label(panel, text='FORMULARIO', style='Eyebrow.TLabel').pack(anchor='w', pady=(0, 6))
         self.heading = ttk.Label(panel, text='Seleccioná una planilla', style='Title.TLabel', wraplength=680)
         self.heading.pack(anchor='w')
-        ttk.Label(panel, text='Enter o Tab: guardar y avanzar · Shift + Tab: Volver input anterior', wraplength=440).pack(anchor='w', pady=10)
+        self.patient_header = ttk.Label(panel, wraplength=600, font=(UI_FONT, 11, 'bold'))
+        self.patient_header.pack(anchor='w', pady=(8, 2))
+        patient_actions = ttk.Frame(panel)
+        patient_actions.pack(fill='x', pady=4)
+        ttk.Button(patient_actions, text='Nuevo paciente (Ctrl + R)', command=self.reset_data).grid(row=0, column=0, sticky='w')
+        self.undo_patient_button = ttk.Button(patient_actions, text='Deshacer nuevo paciente',
+                                              command=self.undo_new_patient, state='disabled')
+        self.undo_patient_button.grid(row=0, column=1, sticky='w', padx=(6, 0))
+        self.patient_help = ttk.Label(panel, text='Nuevo paciente vacía los formularios; conserva el profesional y la cola.',
+                                     wraplength=600, style='Muted.TLabel')
+        self.patient_help.pack(anchor='w')
+        self.validation_summary = ttk.Button(panel, text='Sin errores de formato',
+                                              command=self.focus_first_issue, state='disabled')
+        self.validation_summary.pack(anchor='w', pady=(4, 0))
+        self.navigation_help = ttk.Label(panel, text='Enter o Tab: guardar y avanzar · Shift + Tab: campo anterior', wraplength=440, style='Muted.TLabel')
+        self.navigation_help.pack(anchor='w', pady=(8, 12))
+        ttk.Separator(panel).pack(fill='x', pady=(0, 8))
         footer = ttk.Frame(panel)
         footer.pack(side='bottom', fill='x', pady=(12, 0))
-        self.status = ttk.Label(footer, text='Los datos se completan en este equipo.', wraplength=440)
+        ttk.Separator(footer).pack(fill='x', pady=(0, 10))
+        queue_actions = ttk.Frame(footer)
+        queue_actions.pack(side='top', fill='x', pady=(0, 8))
+        self.queue_count = ttk.Label(queue_actions, style='Muted.TLabel', wraplength=160)
+        self.queue_count.pack(side='left')
+        self.add_button = ttk.Button(queue_actions, text='Agregar (Ctrl + Enter)', command=self.add_to_queue,
+                                     state='disabled')
+        self.add_button.pack(side='right')
+        self.refresh_queue_controls()
+        self.status = ttk.Label(footer, text='Los datos se completan en este equipo.', wraplength=440, style='Muted.TLabel')
         self.status.pack(side='bottom', anchor='w', pady=(8, 0))
+        panel.bind('<Configure>', self.resize_form_header)
         self.save_button = ttk.Button(footer, text='Guardar PDF (Ctrl + S)', command=self.save_pdf, state='disabled', style='Primary.TButton')
         self.save_button.pack(side='right')
         ttk.Button(footer, text='Abrir PDF (Ctrl + O)', command=self.open_saved_pdf).pack(side='right', padx=6)
-        ttk.Button(footer, text='Reiniciar datos (Ctrl + R)', command=self.reset_data).pack(side='right', padx=8)
         container = ttk.Frame(panel)
         container.pack(fill='both', expand=True)
-        self.canvas = tk.Canvas(container, highlightthickness=0, background='#f3f6fb')
+        self.canvas = tk.Canvas(container, highlightthickness=0, background='#ffffff')
         scrollbar = ttk.Scrollbar(container, command=self.canvas.yview)
         scrollbar.pack(side='right', fill='y')
         self.canvas.pack(side='left', fill='both', expand=True)
@@ -493,14 +602,65 @@ class App(tk.Tk):
         try:
             message = ('PDF guardado · Se actualiza al pulsar Guardar PDF.' if path is None else
                        'Plantilla de referencia · Guardá el PDF para ver los datos completados.')
-            self.preview.load(source.read_bytes(), message, reset=reset)
+            data = source.read_bytes()
+            if self.current == tarv.TEMPLATE:
+                with fitz.open(stream=data, filetype='pdf') as document:
+                    portrait_tarv(document)
+                    data = document.tobytes()
+            self.preview.load(data, message, reset=reset)
         except Exception as exc:
             self.preview.info.configure(text=f'No se pudo actualizar el visor: {exc}')
         self.preview_key = self.current
 
+    def resize_form_header(self, event):
+        width = max(160, event.width - 28)
+        for widget in (self.heading, self.patient_header, self.patient_help, self.navigation_help, self.status):
+            widget.configure(wraplength=width)
+        if width < 460:
+            self.undo_patient_button.grid(row=1, column=0, padx=0, pady=(4, 0))
+        else:
+            self.undo_patient_button.grid(row=0, column=1, padx=(6, 0), pady=0)
+        if hasattr(self, 'form'):
+            for widget in self.form.winfo_children():
+                if isinstance(widget, ttk.Label) and widget.grid_info().get('columnspan') == 1:
+                    widget.configure(wraplength=max(90, min(280, int(width * 0.38))))
+
     def update_professional_label(self):
         self.professional_label.configure(
             text=f"Profesional: {self.professional['surname']}, {self.professional['given_names']}")
+        if hasattr(self, 'patient_header'):
+            self.update_patient_header()
+
+    def update_patient_header(self):
+        values = self.patient.apply(self.current, {}) if self.current else {}
+        values.update(self.session_values())
+        patient = dict(self.patient.values)
+        for key, shared in PATIENT_FIELDS.get(self.current, {}).items():
+            if key in values:
+                patient[shared] = values[key]
+        for key in FULL_NAME_FIELDS.get(self.current, ()):
+            for part in ('surname', 'given_names'):
+                if f'{key}:{part}' in values:
+                    patient[part] = values[f'{key}:{part}']
+        name = ', '.join(str(patient.get(key, '')).strip() for key in ('surname', 'given_names')
+                         if str(patient.get(key, '')).strip()) or 'Sin identificar'
+        self.patient_header.configure(text=f'Paciente: {name} · Documento: {patient.get("dni") or "Sin indicar"}\n'
+            f'Profesional: {self.professional["surname"]}, {self.professional["given_names"]}')
+
+    def validate_form(self):
+        return validate_values(self.current, self.collect(), self.validation_fields, fit_text_widget)
+
+    def focus_first_issue(self):
+        if self.feedback:
+            self.feedback.focus_first()
+
+    def check_form(self):
+        issues = self.feedback.refresh() if self.feedback else []
+        if any(issue.level == 'error' for issue in issues):
+            self.feedback.focus_first(errors_only=True)
+            self.status.configure(text='Corregí los errores señalados. Podés dejar los campos vacíos para completarlos a mano.')
+            return False
+        return True
 
     def change_professional(self):
         if not self.persist_session(report=True):
@@ -544,6 +704,9 @@ class App(tk.Tk):
     def persist_session(self, report=False):
         if self.current:
             self.remember_patient()
+        if self.feedback:
+            self.feedback.attach()
+            self.feedback.schedule()
         data = {'version': 1, 'patient': self.patient.values,
                 'drafts': self.drafts, 'saved': self.saved, 'current': self.current}
         if data == self.last_persisted:
@@ -568,8 +731,11 @@ class App(tk.Tk):
             parent.configure(takefocus=False)
         # El enlace del widget se ejecuta antes de los atajos propios de Text/Entry.
         for sequence, action in (('<Control-f>', self.focus_search),
+                                 ('<Control-Return>', self.add_to_queue),
+                                 ('<Control-KP_Enter>', self.add_to_queue),
                                  ('<Control-s>', self.save_pdf),
                                  ('<Control-o>', self.open_saved_pdf),
+                                 ('<Control-l>', self.show_pdf_queue),
                                  ('<Control-r>', self.reset_data),
                                  ('<Control-q>', self.close),
                                  ('<F1>', self.show_shortcuts)):
@@ -623,14 +789,18 @@ class App(tk.Tk):
             'Espacio en una casilla: marcar o desmarcar\n'
             'Enter en un campo de varias líneas: nueva línea\n'
             'Ctrl+S: guardar PDF\n'
+            'Ctrl+Enter: agregar la planilla a la cola\n'
             'Ctrl+O: abrir el último PDF guardado\n'
-            'Ctrl+R: reiniciar todos los datos (incluido el JSON)\n'
+            'Ctrl+L: ver cola de PDFs\n'
+            'Ctrl+R: nuevo paciente (con opción de deshacer)\n'
             'Ctrl+Q: guardar los datos y cerrar\n'
             'F1: mostrar esta ayuda', parent=self)
 
     def reveal_field(self, event):
         self.update_idletasks()
         widget = event.widget
+        if self.feedback:
+            widget = self.feedback.containers.get(widget, self.feedback.containers.get(widget.master, widget))
         top = widget.winfo_rooty() - self.form.winfo_rooty()
         bottom = top + widget.winfo_height()
         visible_top = self.canvas.canvasy(0)
@@ -644,24 +814,66 @@ class App(tk.Tk):
     def move_focus(self, event, backwards=False):
         if not self.persist_session(report=True):
             return 'break'
-        target = event.widget.tk_focusPrev() if backwards else event.widget.tk_focusNext()
+        ordered = self.form_focus_order()
+        target = None
+        if event.widget in ordered:
+            index = ordered.index(event.widget) + (-1 if backwards else 1)
+            if 0 <= index < len(ordered):
+                target = ordered[index]
+        if target is None:
+            # Al salir del formulario conservar el recorrido del resto de la UI,
+            # sin volver a entrar por el orden de apilamiento de Tk.
+            target = event.widget
+            visited = set()
+            while target not in visited:
+                visited.add(target)
+                target = target.tk_focusPrev() if backwards else target.tk_focusNext()
+                if target is None or not str(target).startswith(str(self.form) + '.'):
+                    break
+            else:
+                target = None
         if target:
             target.focus_set()
         return 'break'
+
+    def form_focus_order(self):
+        """Recorrer controles visibles por posición, incluso tras agregar avisos."""
+        self.update_idletasks()
+        widgets = []
+
+        def visit(parent):
+            for child in parent.winfo_children():
+                if not child.winfo_viewable():
+                    continue
+                if isinstance(child, (tk.Entry, ttk.Entry, tk.Text, tk.Listbox,
+                                      ttk.Button, ttk.Checkbutton, ttk.Radiobutton, ttk.Notebook)):
+                    if child.tk.getboolean(child.tk.call('tk::FocusOK', child._w)):
+                        widgets.append(child)
+                visit(child)
+
+        visit(self.form)
+        return sorted(widgets, key=lambda widget: (widget.winfo_rooty(), widget.winfo_rootx()))
 
     def save_multiline_enter(self, _event):
         # Dejar que Text inserte el salto antes de recoger el contenido.
         self.after_idle(self.persist_session)
 
     def install_form_navigation(self, parent):
-        if getattr(parent, 'medication_search', False):
-            return
-        if isinstance(parent, (tk.Entry, ttk.Entry, tk.Text, ttk.Checkbutton, ttk.Radiobutton)):
-            parent.bind('<Tab>', self.move_focus)
-            parent.bind('<Shift-Tab>', lambda event: self.move_focus(event, True))
-            parent.bind('<ISO_Left_Tab>', lambda event: self.move_focus(event, True))
+        if isinstance(parent, (tk.Entry, ttk.Entry, tk.Text, tk.Listbox,
+                               ttk.Button, ttk.Checkbutton, ttk.Radiobutton, ttk.Notebook)):
+            # El buscador de medicamentos conserva su limpieza al abandonar
+            # el campo y Enter sigue seleccionando resultados.
+            medication_search = getattr(parent, 'medication_search', False)
+            previous_tab = parent.bind('<Tab>') if medication_search else ''
+            if medication_search and getattr(parent, '_ordered_navigation', False):
+                return
+            if medication_search:
+                parent._ordered_navigation = True
+            parent.bind('<Tab>', self.move_focus, add='+' if previous_tab else None)
+            parent.bind('<Shift-Tab>', lambda event: self.move_focus(event, True), add='+' if medication_search else None)
+            parent.bind('<ISO_Left_Tab>', lambda event: self.move_focus(event, True), add='+' if medication_search else None)
             for sequence in ('<Return>', '<KP_Enter>'):
-                if getattr(parent, 'handles_return', False):
+                if medication_search or getattr(parent, 'handles_return', False) or isinstance(parent, (ttk.Button, tk.Listbox, ttk.Notebook)):
                     continue
                 parent.bind(sequence, self.save_multiline_enter if isinstance(parent, tk.Text)
                             else self.move_focus)
@@ -684,20 +896,47 @@ class App(tk.Tk):
             self.listbox.selection_set(self.visible.index(self.current))
         self.count.configure(text=f'{len(self.visible)} planillas disponibles' if self.visible else 'No hay coincidencias')
 
+    def update_sfi_order(self, key):
+        if self.controls[key].get():
+            if key not in self.sfi_order:
+                self.sfi_order.append(key)
+        elif key in self.sfi_order:
+            self.sfi_order.remove(key)
+        for name, button in self.sfi_checks.items():
+            rank = self.sfi_order.index(name) + 1 if name in self.sfi_order else ''
+            button.configure(text=rank)
+
     def collect(self):
         values = {name: control.get('1.0', 'end-1c') if isinstance(control, tk.Text) else control.get()
                   for name, control in self.controls.items()}
+        if self.current in FICHAS:
+            for first, options in FICHAS[self.current].groups.items():
+                selected = values[first]
+                values.update({key: key == selected for key in options})
+        if self.current == sfi.TEMPLATE:
+            for first, (_, options) in sfi.RADIO_GROUPS.items():
+                selected = values[first]
+                values.update({key: key == selected for key in options})
+            for key in sfi.PRIORITIES:
+                values[key] = str(self.sfi_order.index(key) + 1) if key in self.sfi_order else ''
         for first_key, (second_key, first_value, second_value) in self.choice_pairs.items():
             choice = values[first_key]
             values[first_key] = choice == first_value
             values[second_key] = choice == second_value
         for field, parts in self.name_parts.items():
             values[field] = ' '.join(part.get().strip() for part in parts.values()).strip()
+            if self.current == tuberculosis.TEMPLATE and not values[field]:
+                previous = self.drafts.get(self.current, {})
+                if all(f'{field}:{part}' not in previous for part in parts):
+                    values[field] = previous.get(field, '')
         return values
 
     def session_values(self):
         values = self.collect()
         for field, parts in self.name_parts.items():
+            if self.current == tuberculosis.TEMPLATE and values[field] and not any(
+                    control.get().strip() for control in parts.values()):
+                continue  # Conservar el nombre anterior hasta que se cargue por separado.
             values.update({f'{field}:{part}': control.get() for part, control in parts.items()})
         return values
 
@@ -708,6 +947,12 @@ class App(tk.Tk):
         self.loaded_values = values.copy()
 
     def reset_data(self):
+        if not self.current:
+            return
+        self.remember_patient()
+        if self.reset_snapshot is None or self.reset_edited:
+            self.reset_snapshot = copy.deepcopy({'patient': self.patient.values,
+                'drafts': self.drafts, 'saved': self.saved, 'current': self.current})
         self.patient.clear()
         self.drafts.clear()
         self.saved.clear()
@@ -715,6 +960,7 @@ class App(tk.Tk):
         for control in self.controls.values():
             if isinstance(control, tk.Text):
                 control.delete('1.0', 'end')
+                control.edit_modified(False)
             else:
                 control.set(False if isinstance(control, tk.BooleanVar) else '')
         for parts in self.name_parts.values():
@@ -729,7 +975,33 @@ class App(tk.Tk):
             self.saved[self.current] = self.collect()
         self.canvas.yview_moveto(0)
         if self.persist_session(report=True):
-            self.status.configure(text='Datos reiniciados. Podés completar un nuevo paciente.')
+            self.status.configure(text='Nuevo paciente. Podés deshacer mientras la aplicación siga abierta.')
+        self.reset_edited = False
+        self.undo_patient_button.configure(state='normal')
+        self.feedback.refresh()
+        self.refresh_preview(TEMPLATES[self.current])
+
+    def undo_new_patient(self):
+        if self.reset_snapshot is None:
+            return
+        if self.reset_edited and not messagebox.askyesno('Deshacer nuevo paciente',
+                'Se recuperarán los borradores anteriores y se reemplazarán los datos que ingresaste '
+                'después de pulsar Nuevo paciente. ¿Continuar?', parent=self):
+            return
+        snapshot = copy.deepcopy(self.reset_snapshot)
+        self.patient.values = snapshot['patient']
+        self.drafts = snapshot['drafts']
+        self.saved = snapshot['saved']
+        self.current = None  # No guardar el formulario que se va a reemplazar.
+        self.query.set('')
+        self.listbox.selection_clear(0, 'end')
+        self.listbox.selection_set(self.visible.index(snapshot['current']))
+        self.select_template()
+        if self.persist_session(report=True):
+            self.status.configure(text='Se recuperaron el paciente y todos sus borradores anteriores.')
+        self.reset_snapshot = None
+        self.reset_edited = False
+        self.undo_patient_button.configure(state='disabled')
 
     def build_toxo_results(self, row, fields, draft):
         ttk.Label(self.form, text='Exámenes anteriores', style='Section.TLabel').grid(
@@ -792,6 +1064,10 @@ class App(tk.Tk):
             return
         if self.current:
             self.remember_patient()
+        if self.feedback:
+            self.feedback.close()
+            self.feedback = None
+        self.validation_fields = fields
         self.current = name
         for child in self.form.winfo_children():
             child.destroy()
@@ -820,22 +1096,39 @@ class App(tk.Tk):
         elif name == 'Film Array':
             pairs = film_array.YES_NO_PAIRS
             sections = film_array.SECTIONS
-        elif name == 'GenXpert':
-            pairs = dict(genxpert.YES_NO_PAIRS, paciente_genero_f='paciente_genero_m')
-            sections = genxpert.SECTIONS
-        elif name == 'TBC — cultivo':
-            pairs = dict(tbc.YES_NO_PAIRS, paciente_genero_f='paciente_genero_m')
-            sections = tbc.SECTIONS
+        elif name == tuberculosis.TEMPLATE:
+            pairs = dict(tuberculosis.YES_NO_PAIRS, paciente_genero_f='paciente_genero_m')
+            sections = tuberculosis.SECTIONS
         elif name == cisticercosis.TEMPLATE:
             pairs = dict(cisticercosis.YES_NO_PAIRS, paciente_genero_f='paciente_genero_m')
             sections = cisticercosis.SECTIONS
+        elif name == sfi.TEMPLATE:
+            self.sfi_checks = {}
+            self.sfi_order = sorted(
+                (key for key in sfi.PRIORITIES if checkbox_value(draft.get(key))),
+                key=lambda key: int(draft[key]) if str(draft[key]).isdecimal() else 99)
+            pairs = sfi.YES_NO_PAIRS
+            sections = sfi.SECTIONS
         elif name == samo.TEMPLATE:
             pairs = {'paciente_genero_f': 'paciente_genero_m'}
+        elif name == 'Hidatidosis — ficha epidemiológica':
+            pairs = {'paciente_sexo_f': 'paciente_sexo_m'}
+        elif name == 'Orden de internación':
+            pairs = {'superior_sexo_f': 'superior_sexo_m'}
+        ficha = FICHAS.get(name)
+        if ficha:
+            sections, pairs = ficha.sections, ficha.pairs
         results_built = False
         for field in fields:
             key, kind = field['name'], field['type']
+            if ficha and key in ficha.hidden:
+                continue
+            if name == sfi.TEMPLATE and key in sfi.RADIO_KEYS and key not in sfi.RADIO_GROUPS:
+                continue
             if key in pairs.values() or (name == 'PCR de virus' and key == 'domicilio_manzana'):
                 continue
+            if name == tuberculosis.TEMPLATE and key == 'otro_antecedente_detalle':
+                continue  # Se muestra junto a la casilla «Otro».
             if name == 'Film Array' and key in film_array.ANTIBIOTIC_FIELDS:
                 if not results_built:
                     row = self.build_film_antibiotics(row, draft)
@@ -856,16 +1149,40 @@ class App(tk.Tk):
                 title = TOXO_QUESTION_LABELS[key]
             elif name == 'Film Array':
                 title = film_array.LABELS.get(key, label(key))
-            elif name == 'GenXpert':
-                title = 'Género' if key == 'paciente_genero_f' else genxpert.LABELS.get(key, label(key))
-            elif name == 'TBC — cultivo':
-                title = tbc.LABELS.get(key, label(key))
+            elif name == tuberculosis.TEMPLATE:
+                title = tuberculosis.LABELS.get(key, label(key))
             elif name == cisticercosis.TEMPLATE:
                 title = 'Sexo' if key == 'paciente_genero_f' else cisticercosis.LABELS.get(key, label(key))
+            elif ficha:
+                title = ficha.labels[key]
+            elif name == sfi.TEMPLATE:
+                title = sfi.RADIO_GROUPS[key][0] if key in sfi.RADIO_GROUPS else sfi.LABELS[key]
             elif name == samo.TEMPLATE:
                 title = samo.LABELS.get(key, label(key))
+            elif name == 'Orden de internación':
+                title = internacion.EXTRA_LABELS.get(key, label(key.removeprefix('superior_')))
+            if key in pairs and key.endswith(('_sexo_f', '_genero_f')):
+                title = 'Sexo'
             ttk.Label(self.form, text=title, wraplength=280).grid(row=row, column=0, sticky='w', padx=(0, 16), pady=6)
-            if name == samo.TEMPLATE and key == 'condicion':
+            if (ficha and key in ficha.groups) or (name == sfi.TEMPLATE and key in sfi.RADIO_GROUPS):
+                options = ficha.groups[key] if ficha else sfi.RADIO_GROUPS[key][1]
+                marked = [k for k in options if checkbox_value(draft.get(k))]
+                control = tk.StringVar(value=marked[0] if len(marked) == 1 else '')
+                self.controls[key] = control
+                widget = ttk.Frame(self.form)
+                for i, (value, text) in enumerate([*options.items(), ('', 'Sin indicar')]):
+                    button = ttk.Radiobutton(widget, text=text, value=value, variable=control,
+                                             style='Choice.TRadiobutton')
+                    button.grid(row=i//2, column=i%2, sticky='w', padx=(0, 6))
+                    button.bind('<FocusIn>', self.reveal_field)
+            elif name == sfi.TEMPLATE and key in sfi.PRIORITIES:
+                control = tk.BooleanVar(value=key in self.sfi_order)
+                self.controls[key] = control
+                widget = ttk.Checkbutton(self.form, variable=control)
+                self.sfi_checks[key] = widget
+                control.trace_add('write', lambda *_, k=key: self.update_sfi_order(k))
+                self.update_sfi_order(key)
+            elif name == samo.TEMPLATE and key == 'condicion':
                 control = tk.StringVar(value=draft.get(key, ''))
                 self.controls[key] = control
                 widget = ttk.Frame(self.form)
@@ -874,7 +1191,7 @@ class App(tk.Tk):
                                     style='Choice.TRadiobutton').grid(row=0, column=column, padx=(0, 8))
             elif key in pairs or (name == 'PCR de virus' and key in PCR_PRINTED_CHOICES):
                 choice = draft.get(key, '')
-                is_gender = name in ('GenXpert', 'TBC — cultivo', samo.TEMPLATE, cisticercosis.TEMPLATE) and key == 'paciente_genero_f'
+                is_gender = key in pairs and key.endswith(('_sexo_f', '_genero_f'))
                 first_value, second_value = ('Femenino', 'Masculino') if is_gender else ('Sí', 'No')
                 if key in pairs:
                     self.choice_pairs[key] = (pairs[key], first_value, second_value)
@@ -902,17 +1219,36 @@ class App(tk.Tk):
                     entry.grid(row=1, column=column, sticky='ew', padx=(0, 4))
                     entry.bind('<FocusIn>', self.reveal_field)
                     widget.columnconfigure(column, weight=1)
+                if (name == tuberculosis.TEMPLATE and draft.get(key)
+                        and all(f'{key}:{part}' not in self.drafts.get(name, {})
+                                for part in self.name_parts[key])
+                        and not any(control.get() for control in self.name_parts[key].values())):
+                    ttk.Label(widget, text=f"Nombre guardado: {draft[key]}", wraplength=280).grid(
+                        row=2, column=0, columnspan=2, sticky='w')
             elif kind == fitz.PDF_WIDGET_TYPE_SIGNATURE:
                 widget = ttk.Label(self.form, text='Firma PNG según la opción lateral, o manual al imprimir')
             elif kind == fitz.PDF_WIDGET_TYPE_CHECKBOX:
                 control = tk.BooleanVar(value=draft.get(key, False))
-                widget = ttk.Checkbutton(self.form, variable=control)
                 self.controls[key] = control
+                if name == tuberculosis.TEMPLATE and key == 'otro_antecedente':
+                    widget = ttk.Frame(self.form)
+                    check = ttk.Checkbutton(widget, variable=control)
+                    check.grid(row=0, column=0, padx=(0, 8))
+                    check.bind('<FocusIn>', self.reveal_field)
+                    detail_key = 'otro_antecedente_detalle'
+                    detail = tk.StringVar(value=draft.get(detail_key, ''))
+                    self.controls[detail_key] = detail
+                    entry = ttk.Entry(widget, textvariable=detail)
+                    entry.grid(row=0, column=1, sticky='ew')
+                    entry.bind('<FocusIn>', self.reveal_field)
+                    widget.columnconfigure(1, weight=1)
+                else:
+                    widget = ttk.Checkbutton(self.form, variable=control)
             elif name == samo.TEMPLATE and key == 'solicitudes':
                 widget = LaboratoryPicker(self.form, self, draft.get(key, ''))
                 self.controls[key] = widget.value
             elif field['multiline']:
-                widget = tk.Text(self.form, height=16 if key == 'resumen_historia_clinica' else 4,
+                widget = tk.Text(self.form, height=4,
                                  width=25, wrap='word', font=(UI_FONT, 11),
                                  relief='flat', highlightthickness=1, highlightbackground='#cbd7e5',
                                  highlightcolor='#168b96', padx=8, pady=6)
@@ -937,25 +1273,32 @@ class App(tk.Tk):
         self.update_signature_info()
         self.status.configure(text='Los datos se guardan automáticamente y se recuperan al abrir.')
         self.save_button.configure(state='normal')
+        self.add_button.configure(state='normal')
         self.canvas.yview_moveto(0)
         self.persist_session()
         self.refresh_preview(TEMPLATES[name])
+        self.feedback = FormFeedback(self)
+        self.feedback.refresh()
+
+    def generate_current_pdf(self, destination, values):
+        # Evitar respuestas sí/no contradictorias en las plantillas con estos nombres.
+        for key, value in values.items():
+            if key.endswith('_si') and value and values.get(key[:-3] + '_no'):
+                raise ValueError(f'Marcaste sí y no en: {label(key[:-3])}')
+        signature = (decode_signature(self.professional.get('signature_png', ''))
+                     if self.include_signature.get() and
+                     TEMPLATES[self.current].name in SIGNATURE_AREAS else None)
+        generate_pdf(TEMPLATES[self.current], destination, values, signature_png=signature)
 
     def save_pdf(self):
         if self.current is None:
             return
+        if not self.check_form():
+            return
         values = self.collect()
-        # Evitar respuestas sí/no contradictorias en las plantillas con estos nombres.
-        for key, value in values.items():
-            if key.endswith('_si') and value and values.get(key[:-3] + '_no'):
-                messagebox.showerror('Revisá las respuestas', f'Marcaste sí y no en: {label(key[:-3])}', parent=self)
-                return
         destination = OUTPUT_PDF
         try:
-            signature = (decode_signature(self.professional.get('signature_png', ''))
-                         if self.include_signature.get() and
-                         TEMPLATES[self.current].name in SIGNATURE_AREAS else None)
-            generate_pdf(TEMPLATES[self.current], destination, values, signature_png=signature)
+            self.generate_current_pdf(destination, values)
         except PermissionError:
             messagebox.showerror('No se pudo guardar',
                 'No se puede escribir el PDF. Si está abierto en otro programa, cerralo y volvé a guardar.\n\n'
@@ -969,6 +1312,67 @@ class App(tk.Tk):
         self.persist_session(report=True)
         self.status.configure(text=f'PDF guardado: {Path(destination).name}')
         self.refresh_preview()
+
+    def refresh_queue_controls(self):
+        count = len(self.pdf_queue.items)
+        self.queue_button.configure(text=f'Ver cola ({count}) · Ctrl+L')
+        self.queue_count.configure(text=f'Cola: {count} planillas · {self.pdf_queue.page_count} páginas de origen')
+        if self.preview_key == 'pdf_queue' and self.current in TEMPLATES:
+            self.refresh_preview(TEMPLATES[self.current])
+        if self.queue_dialog is not None and self.queue_dialog.winfo_exists():
+            self.queue_dialog.refresh()
+
+    def show_pdf_queue(self):
+        if self.queue_dialog is None or not self.queue_dialog.winfo_exists():
+            self.queue_dialog = PdfQueueDialog(self)
+        else:
+            self.queue_dialog.refresh()
+            self.queue_dialog.lift()
+        self.queue_dialog.list.focus_set()
+
+    def add_to_queue(self):
+        if self.current is None:
+            return
+        if not self.check_form():
+            return
+        values = self.collect()
+        try:
+            with tempfile.TemporaryDirectory(prefix='planilla-cola-') as folder:
+                path = Path(folder) / 'planilla.pdf'
+                self.generate_current_pdf(path, values)
+                self.pdf_queue.add(self.current, path.read_bytes())
+        except Exception as exc:
+            messagebox.showerror('No se pudo agregar la planilla', str(exc), parent=self)
+            return
+        self.refresh_queue_controls()
+        if self.persist_session(report=True):
+            self.status.configure(text=f'Agregada a la cola: {self.current}. Podés seguir completando otras planillas.')
+        else:
+            self.status.configure(text='La planilla quedó agregada a la cola, pero no se pudo guardar el borrador.')
+
+    def open_queue_pdf(self):
+        if not self.pdf_queue.items:
+            messagebox.showinfo('Cola vacía', 'Completá una planilla y pulsá Agregar.', parent=self)
+            return
+        try:
+            self.pdf_queue.export(QUEUE_PDF, compact=self.compact_queue)
+            with fitz.open(QUEUE_PDF) as document:
+                printed_pages = len(document)
+        except PermissionError:
+            messagebox.showerror('No se pudo generar el PDF unificado',
+                'Cerrá cola_planillas.pdf en el visor externo y volvé a intentarlo.', parent=self)
+            return
+        except Exception as exc:
+            messagebox.showerror('No se pudo generar el PDF unificado', str(exc), parent=self)
+            return
+        try:
+            self.preview.load(QUEUE_PDF.read_bytes(),
+                f'Cola de PDFs · {len(self.pdf_queue.items)} planillas · {printed_pages} hojas', reset=True)
+            self.preview_key = 'pdf_queue'
+        except Exception as exc:
+            self.preview.info.configure(text=f'PDF unificado guardado. No se pudo actualizar la vista previa: {exc}')
+        self.status.configure(text=f'PDF unificado guardado: {QUEUE_PDF.name} · {printed_pages} hojas')
+        self.open_pdf(QUEUE_PDF)
 
     def open_saved_pdf(self):
         if not OUTPUT_PDF.is_file():
@@ -1009,6 +1413,12 @@ class App(tk.Tk):
     def close(self):
         if self.persist_session(report=True):
             self.destroy()
+
+    def destroy(self):
+        if self.feedback:
+            self.feedback.close()
+            self.feedback = None
+        super().destroy()
 
 
 if __name__ == '__main__':

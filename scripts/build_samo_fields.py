@@ -2,7 +2,7 @@
 
 import pymupdf as fitz
 
-from scripts.build_genxpert_fields import save_atomic
+from scripts.pdf_output import save_atomic
 from app.forms.samo_fields import LABELS, RECTS, CHECKBOX_FIELDS
 
 from app.paths import ORIGINALS_DIR, TEMPLATES_DIR
@@ -16,6 +16,10 @@ def build():
         # Importar únicamente la orden superior: la inferior no se imprime.
         clip = fitz.Rect(0, 0, original[0].rect.width, 420)
         page.show_pdf_page(clip, original, 0, clip=clip)
+        # Fondo blanco sobre el Rp./; eliminar también su texto para que no
+        # aparezca al copiar o buscar las solicitudes en el PDF generado.
+        page.add_redact_annot(fitz.Rect(155, 202, 185, 218), fill=(1, 1, 1))
+        page.apply_redactions(images=0, graphics=0)
         for name, rects in RECTS.items():
             for rect in rects:
                 widget = fitz.Widget()
@@ -26,7 +30,7 @@ def build():
                 widget.rect = fitz.Rect(rect)
                 widget.field_flags = 4096 if name == 'solicitudes' else 0
                 widget.text_font = 'Helv'
-                widget.text_fontsize = 9
+                widget.text_fontsize = 11 if name == 'solicitudes' else 9
                 widget.text_color = (0, 0, 0)
                 widget.border_width = 0
                 doc[0].add_widget(widget)

@@ -110,7 +110,9 @@ class TarvForm(PatientCodeMixin, ttk.Frame):
         row += 1
         controls = {key: self.app.controls[prefix + key] for key in tarv.MEDICATION_FIELDS}
         picker = MedicationPicker(frame, controls, self.app.persist_session,
-                                  self.app.reveal_field, self.app.install_shortcuts)
+                                  self.app.reveal_field,
+                                  lambda frame: (self.app.install_shortcuts(frame),
+                                                 self.app.install_form_navigation(frame)))
         picker.grid(row=row, column=0, columnspan=2, sticky='ew', pady=10)
         table = ttk.Frame(frame)
         table.grid(row=row + 1, column=0, columnspan=2, sticky='ew')

@@ -5,6 +5,7 @@ from tkinter import simpledialog, ttk
 
 import app.forms.samo_fields as samo
 from app.ui.laboratory_picker import LaboratoryPicker
+from app.ui.platform_support import UI_FONT
 
 
 class SamoForm(ttk.Frame):
@@ -80,21 +81,100 @@ class SamoForm(ttk.Frame):
                     button.grid(row=0, column=column, padx=(0, 6))
                     button.bind('<FocusIn>', app.reveal_field)
             elif name == 'solicitudes':
-                widget = LaboratoryPicker(frame, app, draft.get(key, ''))
-                app.controls[key] = widget.value
+                widget = self.build_requests(frame, prefix, draft)
             else:
+                fallback = draft.get('diagnostico', '') if name == 'diagnostico' else ''
                 control = (app.controls[name] if index and name in samo.PATIENT_FIELDS else
-                           tk.StringVar(value=draft.get(key, '')))
+                           tk.StringVar(value=draft.get(key, fallback)))
                 app.controls[key] = control
                 widget = ttk.Entry(frame, textvariable=control)
             widget.grid(row=row, column=1, sticky='ew', pady=5)
             widget.bind('<FocusIn>', app.reveal_field)
             row += 1
+            if name == 'ubicacion':
+                ttk.Label(frame, text='Servicio de destino. Se imprime vertical, grande y en negrita '
+                                      'en el margen izquierdo del SAMO.', wraplength=330).grid(
+                    row=row, column=1, sticky='w', pady=(0, 6))
+                row += 1
         owned = (set(app.controls) - before[0], set(app.choice_pairs) - before[1],
                  set(app.name_parts) - before[2])
         self.orders.append((frame, owned))
         self.tabs.add(frame, text=f'SAMO {index + 1}')
         self.install_tab_shortcuts(frame)
+
+    def build_requests(self, parent, prefix, draft):
+        app = self.app
+        frame = ttk.Frame(parent)
+        frame.columnconfigure(0, weight=1)
+        mode_key = prefix + 'solicitudes_texto_libre'
+        mode = tk.BooleanVar(value=draft.get(mode_key, False))
+        app.controls[mode_key] = mode
+        choices = ttk.Frame(frame)
+        choices.grid(row=0, column=0, sticky='ew', pady=(0, 6))
+        for caption, value in (('Estudios en columnas', False), ('Texto libre', True)):
+            ttk.Radiobutton(choices, text=caption, variable=mode, value=value,
+                            style='Choice.TRadiobutton', command=app.persist_session).pack(side='left', padx=(0, 8))
+        studies_frame = ttk.Frame(frame)
+        studies_frame.columnconfigure(0, weight=1)
+        studies_frame.grid(row=1, column=0, sticky='ew')
+        picker = LaboratoryPicker(studies_frame, app, draft.get(prefix + 'solicitudes', ''),
+                                  separate_orders=lambda studies: self.add_separate_studies(prefix, studies))
+        picker.grid(row=0, column=0, sticky='ew')
+        app.controls[prefix + 'solicitudes'] = picker.value
+        free_frame = ttk.Frame(frame)
+        free_frame.columnconfigure(0, weight=1)
+        free_frame.grid(row=2, column=0, sticky='ew')
+        text = tk.Text(free_frame, height=4, width=28, wrap='word', font=(UI_FONT, 11))
+        text.insert('1.0', draft.get(prefix + 'texto_libre', ''))
+        text.grid(row=0, column=0, sticky='ew')
+        text.bind('<FocusIn>', app.reveal_field)
+        app.controls[prefix + 'texto_libre'] = text
+        ttk.Label(free_frame, text='Se imprime en todo el ancho, sin columnas. '
+                                  'Usá Enter para un salto de línea.',
+                  wraplength=330).grid(row=1, column=0, sticky='w', pady=6)
+
+        def show_mode(*_):
+            if mode.get():
+                studies_frame.grid_remove()
+                free_frame.grid()
+            else:
+                free_frame.grid_remove()
+                studies_frame.grid()
+
+        token = mode.trace_add('write', show_mode)
+        frame.bind('<Destroy>', lambda event: mode.trace_remove('write', token)
+                   if event.widget is frame else None, add='+')
+        show_mode()
+        return frame
+
+    def add_separate_studies(self, source_prefix, studies):
+        controls = self.app.controls
+        copied = {key: controls[source_prefix + key].get()
+                  for key in ('fecha_solicitud', 'establecimiento', 'ubicacion',
+                              'consultorio_externo', 'sala', 'cama')}
+        for study in studies:
+            # Reutilizar una orden dedicada existente o la orden de origen vacía.
+            target = next((i for i in range(len(self.orders))
+                           if not controls[samo.order_prefix(i) + 'solicitudes_texto_libre'].get()
+                           and samo.study_key(controls[samo.order_prefix(i) + 'solicitudes'].get())
+                           == samo.study_key(study)), None)
+            if target is not None:
+                continue
+            if (not controls[source_prefix + 'solicitudes_texto_libre'].get()
+                    and not controls[source_prefix + 'solicitudes'].get().strip()
+                    and not controls[source_prefix + 'texto_libre'].get('1.0', 'end-1c').strip()):
+                prefix = source_prefix
+            else:
+                prefix = samo.order_prefix(len(self.orders))
+                self.add_order(persist=False)
+                for key, value in copied.items():
+                    controls[prefix + key].set(value)
+            controls[prefix + 'solicitudes'].set(study)
+            controls[prefix + 'ubicacion'].set(samo.study_location(study))
+        self.update_buttons()
+        source_index = next(i for i in range(len(self.orders)) if samo.order_prefix(i) == source_prefix)
+        self.tabs.select(self.orders[source_index][0])
+        self.app.persist_session()
 
     def install_tab_shortcuts(self, widget):
         # Interceptar antes de los atajos propios de Entry y Text.
@@ -119,8 +199,9 @@ class SamoForm(ttk.Frame):
         self.remove_button.configure(state='normal' if len(self.orders) > 1 else 'disabled')
         count = len(self.orders)
         self.summary.set(f'{count} SAMO(s) en {(count + 1) // 2} página(s). '
-                         'Dos por página. Datos del paciente, condición y diagnóstico compartidos; '
-                         'estudios independientes.')
+                         'Dos por página. Datos del paciente y condición compartidos; '
+                         'diagnóstico copiado al agregar, editable en cada SAMO; '
+                         'solicitudes y ubicación independientes.')
 
     def choose_count(self):
         count = simpledialog.askinteger('Cantidad de SAMOS', '¿Cuántos SAMOS querés?',
@@ -137,6 +218,7 @@ class SamoForm(ttk.Frame):
     def add_order(self, persist=True):
         prefix = samo.order_prefix(len(self.orders))
         draft = {prefix + 'fecha_solicitud': date.today().strftime('%d/%m/%Y'),
+                 prefix + 'diagnostico': self.app.controls['diagnostico'].get(),
                  prefix + 'establecimiento': self.app.professional.get('institution', '')}
         self.build_order(len(self.orders), draft)
         self.update_buttons()
