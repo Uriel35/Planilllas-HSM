@@ -796,7 +796,7 @@ class App(tk.Tk):
             'Ctrl+Q: guardar los datos y cerrar\n'
             'F1: mostrar esta ayuda', parent=self)
 
-    def reveal_field(self, event):
+    def reveal_field(self, event, *, center=False):
         self.update_idletasks()
         widget = event.widget
         if self.feedback:
@@ -806,7 +806,12 @@ class App(tk.Tk):
         visible_top = self.canvas.canvasy(0)
         visible_bottom = visible_top + self.canvas.winfo_height()
         total = max(1, self.form.winfo_height())
-        if top < visible_top:
+        if center or widget.winfo_height() > self.canvas.winfo_height():
+            # Priorizar la entrada cuando el aviso no cabe en el área visible.
+            target = event.widget
+            middle = target.winfo_rooty() - self.form.winfo_rooty() + target.winfo_height() / 2
+            self.canvas.yview_moveto((middle - self.canvas.winfo_height() / 2) / total)
+        elif top < visible_top:
             self.canvas.yview_moveto(max(0, top - 8) / total)
         elif bottom > visible_bottom:
             self.canvas.yview_moveto((bottom + 8 - self.canvas.winfo_height()) / total)

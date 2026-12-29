@@ -297,6 +297,12 @@ class PdfQueueTests(unittest.TestCase):
         from app.application import TEMPLATES, apply_form_defaults, generate_pdf
         signature = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 20), False)
         signature.clear_with(0)
+
+        # La firma debe conservar exactamente sus píxeles y ubicación.
+        def signature_boxes(sheet):
+            return [image['bbox'] for image in sheet.get_image_info(hashes=True)
+                    if image['digest'] == signature.digest]
+
         originals = []
         for name in ('Cisticercosis — envío de muestras', 'TARV — recetario'):
             source = self.folder / 'individual.pdf'
@@ -311,14 +317,15 @@ class PdfQueueTests(unittest.TestCase):
             for content in originals:
                 with fitz.open(stream=content, filetype='pdf') as original:
                     for page in original:
+                        self.assertEqual(signature_boxes(page), signature_boxes(document[page_index]))
                         original_image = page.get_pixmap()
                         combined_image = document[page_index].get_pixmap()
                         self.assertEqual((original_image.width, original_image.height),
                                          (combined_image.width, combined_image.height))
                         # MuPDF puede redondear de forma distinta los colores de imágenes
-                        # al unir documentos (hasta 3 niveles sobre 255).
+                        # al unir documentos (hasta 4 niveles sobre 255 en Windows).
                         differences = [abs(a - b) for a, b in zip(original_image.samples, combined_image.samples)]
-                        self.assertLessEqual(max(differences), 3)
+                        self.assertLessEqual(max(differences), 4)
                         self.assertLess(sum(differences) / len(differences), 0.1)
                         self.assertEqual(page.get_text(), document[page_index].get_text())
                         self.assertFalse(list(document[page_index].widgets()))

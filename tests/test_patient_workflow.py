@@ -108,9 +108,19 @@ class PatientWorkflowTests(unittest.TestCase):
             select(app, 'Toxoplasmosis — planilla')
             app.install_shortcuts(app)
             app.update()
+            observations = app.controls['Observaciones']
+            # Win32 usa VK_RETURN para ambos Enter. event_generate no puede
+            # reproducir el bit extendido que distingue el teclado numérico.
+            keypad = '<Control-KP_Enter>'
+            self.assertTrue(observations.bind(keypad))
+            if app.tk.call('tk', 'windowingsystem') == 'win32':
+                # Ejecutar el enlace real de KP_Enter mediante un evento virtual.
+                observations.tk.call('bind', str(observations), '<<TestKeypadEnter>>',
+                                     observations.bind(keypad))
+                keypad = '<<TestKeypadEnter>>'
             for widget, key in [(app.feedback.targets['DNI'], '<Control-Return>'),
-                                (app.controls['Observaciones'], '<Control-Return>'),
-                                (app.controls['Observaciones'], '<Control-KP_Enter>')]:
+                                (observations, '<Control-Return>'),
+                                (observations, keypad)]:
                 widget.focus_force()
                 app.update()
                 previous = app.add_to_queue.call_count

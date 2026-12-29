@@ -62,6 +62,11 @@ def move_word(event, backwards=False, select=False):
 
 
 def install_word_navigation(root):
+    x11 = root.tk.call("tk", "windowingsystem") == "x11"
+    if x11:
+        # Evitar que el atajo Emacs de Tk quite la selección al pulsar Ctrl+A.
+        root.event_delete("<<LineStart>>", "<Control-Key-a>", "<Control-Lock-Key-A>")
+        root.event_delete("<<SelectLineStart>>", "<Control-Key-A>", "<Control-Lock-Key-a>")
     # Los enlaces de clase alcanzan también widgets y diálogos creados después.
     for classname in ('Entry', 'TEntry', 'Text', 'TCombobox', 'Spinbox', 'TSpinbox'):
         root.bind_class(classname, '<Control-a>', select_all_text)
@@ -71,3 +76,9 @@ def install_word_navigation(root):
                 sequence = '<Control-' + ('Shift-' if shift else '') + key + '>'
                 root.bind_class(classname, sequence,
                                 lambda event, b=backwards, s=shift: move_word(event, b, s))
+                # En X11 Tk también resuelve Ctrl+flecha mediante eventos virtuales.
+                if x11:
+                    direction = 'Prev' if backwards else 'Next'
+                    virtual = f"<<{'Select' if shift else ''}{direction}Word>>"
+                    root.bind_class(classname, virtual,
+                                    lambda event, b=backwards, s=shift: move_word(event, b, s))

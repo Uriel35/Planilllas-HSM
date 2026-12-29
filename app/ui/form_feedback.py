@@ -146,9 +146,10 @@ class FormFeedback:
                 if isinstance(child.master, ttk.Notebook):
                     child.master.select(child)
                 child = child.master
-            widget.focus_set()
-            self.app.reveal_field(SimpleNamespace(widget=widget))
+            # El mensaje puede ocupar varias líneas y reducir el área visible.
             self.app.status.configure(text=issue.message)
+            widget.focus_set()
+            self.app.reveal_field(SimpleNamespace(widget=widget), center=True)
             return
 
     def close(self):
