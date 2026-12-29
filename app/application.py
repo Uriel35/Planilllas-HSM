@@ -8,7 +8,7 @@ import sys
 import tempfile
 import tkinter as tk
 from tkinter import messagebox, ttk
-from app.ui.platform_support import UI_FONT, wheel_events
+from app.ui.platform_support import UI_FONT, reverse_tab_events, wheel_events
 import unicodedata
 
 import pymupdf as fitz
@@ -875,8 +875,9 @@ class App(tk.Tk):
             if medication_search:
                 parent._ordered_navigation = True
             parent.bind('<Tab>', self.move_focus, add='+' if previous_tab else None)
-            parent.bind('<Shift-Tab>', lambda event: self.move_focus(event, True), add='+' if medication_search else None)
-            parent.bind('<ISO_Left_Tab>', lambda event: self.move_focus(event, True), add='+' if medication_search else None)
+            for sequence in reverse_tab_events(parent):
+                parent.bind(sequence, lambda event: self.move_focus(event, True),
+                            add='+' if medication_search else None)
             for sequence in ('<Return>', '<KP_Enter>'):
                 if medication_search or getattr(parent, 'handles_return', False) or isinstance(parent, (ttk.Button, tk.Listbox, ttk.Notebook)):
                     continue

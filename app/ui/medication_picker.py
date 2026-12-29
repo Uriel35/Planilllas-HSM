@@ -1,7 +1,7 @@
 """Filas de búsqueda TARV respaldadas por las casillas del borrador."""
 import tkinter as tk
 from tkinter import ttk
-from app.ui.platform_support import UI_FONT
+from app.ui.platform_support import UI_FONT, reverse_tab_events
 
 from app.forms.tarv_fields import MEDICATIONS, search_medications
 
@@ -69,8 +69,8 @@ class MedicationPicker(ttk.Frame):
         entry.bind('<KP_Enter>', lambda _: self.choose(state))
         entry.bind('<Escape>', lambda _: self.cancel(state))
         entry.bind('<Tab>', lambda _: self.leave(state))
-        entry.bind('<Shift-Tab>', lambda _: self.leave(state))
-        entry.bind('<ISO_Left_Tab>', lambda _: self.leave(state))
+        for sequence in reverse_tab_events(entry):
+            entry.bind(sequence, lambda _: self.leave(state))
         results.bind('<Return>', lambda _: self.choose(state))
         results.bind('<KP_Enter>', lambda _: self.choose(state))
         results.bind('<ButtonRelease-1>', lambda _: self.choose(state))

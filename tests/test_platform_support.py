@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app import paths
-from app.ui.platform_support import wheel_events
+from app.ui.platform_support import reverse_tab_events, wheel_events
 
 
 class PlatformTests(unittest.TestCase):
@@ -27,6 +27,15 @@ class PlatformTests(unittest.TestCase):
         with patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'platform', 'win32'), \
                 patch.dict(os.environ, {}, clear=True), patch.object(Path, 'home', return_value=Path('/usuario')):
             self.assertEqual(paths.writable_root(), Path('/usuario/AppData/Local/PlanillasPDF'))
+
+    def test_reverse_tab_bindings(self):
+        for system in ('win32', 'aqua', 'x11'):
+            with self.subTest(system=system):
+                widget = SimpleNamespace(tk=Mock())
+                widget.tk.call.return_value = system
+                expected = ('<Shift-Tab>', '<ISO_Left_Tab>') if system == 'x11' else ('<Shift-Tab>',)
+                self.assertEqual(reverse_tab_events(widget), expected)
+                widget.tk.call.assert_called_once_with('tk', 'windowingsystem')
 
     def test_wheel_bindings(self):
         for system in ('win32', 'aqua', 'x11'):
